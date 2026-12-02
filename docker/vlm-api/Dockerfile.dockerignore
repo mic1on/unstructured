@@ -1,0 +1,11 @@
+**
+!README.md
+!LICENSE.md
+!pyproject.toml
+!unstructured/
+!unstructured/**
+!docker/
+!docker/vlm-api/
+!docker/vlm-api/**
+**/__pycache__/
+**/*.pyc

@@ -27,7 +27,7 @@ jobs:
     # Skip opencv wheel releases (tagged 'opencv-*') produced by the
     # build-opencv-wheels workflow - those aren't package releases and would
     # otherwise trigger a spurious PyPI publish failure.
-    if: ${{ !startsWith(inputs.tag || github.event.release.tag_name, 'opencv-') }}
+    if: github.repository == 'Unstructured-IO/unstructured' && !startsWith(inputs.tag || github.event.release.tag_name, 'opencv-')
     runs-on: ubuntu-latest
     steps:
       - name: Validate manual release tag

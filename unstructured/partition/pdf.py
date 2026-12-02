@@ -60,13 +60,6 @@ from unstructured.partition.common.common import (
 )
 from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
-from unstructured.partition.pdf_image.pdfminer_processing import (
-    check_annotations_within_element,
-    get_uris,
-    get_widget_text_from_annots,
-    get_words_from_obj,
-    map_bbox_and_index,
-)
 from unstructured.partition.pdf_image.pdfminer_utils import (
     PDFMinerConfig,
     get_text_with_deduplication,
@@ -101,6 +94,8 @@ from unstructured.utils import first, requires_dependencies
 if TYPE_CHECKING:
     from unstructured_inference.inference.layout import DocumentLayout
     from unstructured_inference.inference.layoutelement import LayoutElement
+
+    from unstructured.vlm.runtime import VLM, VLMRun
 
 
 # Correct a bug that was introduced by a previous patch to
@@ -187,6 +182,7 @@ def partition_pdf(
     pdfminer_char_margin: Optional[float] = None,
     pdfminer_line_overlap: Optional[float] = None,
     pdfminer_word_margin: Optional[float] = 0.185,
+    vlm: VLM | VLMRun | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Parses a pdf document into a list of interpreted elements.
@@ -198,7 +194,8 @@ def partition_pdf(
         A file-like object as bytes --> open(filename, "rb").
     strategy
         The strategy to use for partitioning the PDF. Valid strategies are "hi_res",
-        "ocr_only", and "fast". When using the "hi_res" strategy, the function uses
+        "ocr_only", "fast", "vlm_enrich" (visible images), and "vlm" (whole file).
+        When using the "hi_res" strategy, the function uses
         a layout detection model to identify document elements. When using the
         "ocr_only" strategy, partition_pdf simply extracts the text from the
         document using OCR and processes it. If the "fast" strategy is used, the text
@@ -285,6 +282,7 @@ def partition_pdf(
         pdfminer_char_margin=pdfminer_char_margin,
         pdfminer_line_overlap=pdfminer_line_overlap,
         pdfminer_word_margin=pdfminer_word_margin,
+        vlm=vlm,
         **kwargs,
     )
 
@@ -314,6 +312,7 @@ def partition_pdf_or_image(
     pdfminer_word_margin: Optional[float] = 0.185,
     ocr_agent: str = OCR_AGENT_TESSERACT,
     table_ocr_agent: str = OCR_AGENT_TESSERACT,
+    vlm: VLM | VLMRun | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Parses a pdf or image document into a list of interpreted elements."""
@@ -325,8 +324,6 @@ def partition_pdf_or_image(
     # init ability to process .heic files
     register_heif_opener()
 
-    validate_strategy(strategy, is_image)
-
     last_modified = get_last_modified_date(filename) if filename else None
     pdfminer_config = PDFMinerConfig(
         line_margin=pdfminer_line_margin,
@@ -334,6 +331,36 @@ def partition_pdf_or_image(
         line_overlap=pdfminer_line_overlap,
         word_margin=pdfminer_word_margin,
     )
+
+    if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+        from unstructured.partition.vlm_pdf import partition_visual
+        from unstructured.vlm.runtime import resolve_vlm
+
+        resolved, run = resolve_vlm(
+            strategy,
+            vlm,
+            default_strategy=PartitionStrategy.HI_RES if is_image else PartitionStrategy.AUTO,
+        )
+        assert run is not None
+        assert resolved is not None
+        set_partition_strategy_used(resolved)
+        return partition_visual(
+            filename,
+            file,
+            is_image=is_image,
+            strategy=resolved,
+            run=run,
+            metadata=ElementMetadata(
+                filename=filename or None, last_modified=metadata_last_modified or last_modified
+            ),
+            pdfminer_config=pdfminer_config,
+            languages=languages,
+            starting_page_number=starting_page_number,
+            include_page_breaks=include_page_breaks,
+            password=password,
+        )
+
+    validate_strategy(strategy, is_image)
 
     extracted_elements: list[list[Element]] = []
     pdf_text_extractable = False
@@ -641,6 +668,14 @@ def _has_text_element(elements: list[Element]) -> bool:
     return any(isinstance(el, Text) and el.text.strip() for el in elements)
 
 
+def check_annotations_within_element(*args, **kwargs):
+    from unstructured.partition.pdf_image.pdfminer_processing import (
+        check_annotations_within_element as check,
+    )
+
+    return check(*args, **kwargs)
+
+
 def _pdfminer_page_elements(
     page: PDFPage,
     page_layout: LTPage,
@@ -661,6 +696,13 @@ def _pdfminer_page_elements(
         height=height,
     )
     if page.annots:
+        from unstructured.partition.pdf_image.pdfminer_processing import (
+            get_uris,
+            get_widget_text_from_annots,
+            get_words_from_obj,
+            map_bbox_and_index,
+        )
+
         annotation_list = get_uris(page.annots, height, coordinate_system, page_number)
 
     for obj in page_layout:

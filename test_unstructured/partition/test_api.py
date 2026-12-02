@@ -124,6 +124,45 @@ def test_partition_via_api_raises_with_bad_response(request: FixtureRequest):
     partition_mock_.assert_called_once()
 
 
+@pytest.mark.parametrize("strategy", ["vlm", "vlm_enrich", '"vlm_enrich"'])
+def test_vlm_api_does_not_split_or_retry_paid_requests(strategy, request: FixtureRequest):
+    partition_mock = method_mock(request, General, "partition", return_value=FakeResponse(200))
+
+    partition_via_api(
+        filename=example_doc_path("pdf/loremipsum-flat.pdf"),
+        api_url="http://localhost:8000/general/v0/general",
+        strategy=strategy,
+        split_pdf_page=True,
+        retries_connection_errors=True,
+    )
+
+    partition_mock.assert_called_once()
+    call = partition_mock.call_args.kwargs
+    assert call["request"].partition_parameters.strategy == strategy.strip('"')
+    assert call["request"].partition_parameters.split_pdf_page is False
+    assert call["retries"] is None
+
+
+@pytest.mark.parametrize("option", ["split_pdf_page_range", "vlm_model_provider", "vlm_model"])
+def test_fork_vlm_does_not_silently_ignore_request_options(option):
+    value = [1, 1] if option == "split_pdf_page_range" else "client-selected"
+    with pytest.raises(ValueError, match=option):
+        partition_via_api(
+            filename=example_doc_path("pdf/loremipsum-flat.pdf"),
+            api_url="http://localhost:8000/general/v0/general",
+            strategy="vlm_enrich",
+            **{option: value},
+        )
+
+
+def test_vlm_batch_does_not_redirect_document_upload(request: FixtureRequest):
+    post = method_mock(request, requests, "post", return_value=FakeResponse(200))
+    partition_multiple_via_api(
+        filenames=[example_doc_path("pdf/loremipsum-flat.pdf")], strategy="vlm_enrich"
+    )
+    assert post.call_args.kwargs["allow_redirects"] is False
+
+
 @pytest.mark.skipif(not is_in_ci, reason="Skipping test run outside of CI")
 @pytest.mark.skipif(skip_not_on_main, reason="Skipping test run outside of main branch")
 def test_partition_via_api_with_no_strategy():

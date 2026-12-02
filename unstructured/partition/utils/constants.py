@@ -19,6 +19,8 @@ class PartitionStrategy:
     FAST = "fast"
     OCR_ONLY = "ocr_only"
     HI_RES = "hi_res"
+    VLM = "vlm"
+    VLM_ENRICH = "vlm_enrich"
 
 
 SORT_MODE_XY_CUT = "xy-cut"

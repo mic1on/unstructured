@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 from functools import cached_property
-from typing import IO, Any, Iterator, Protocol, Sequence, cast
+from typing import IO, TYPE_CHECKING, Any, Iterator, Protocol, Sequence, cast
 
 import pptx
 from pptx.oxml.ns import qn
@@ -24,7 +24,9 @@ from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_cell_texts
+from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
+    CoordinatesMetadata,
     Element,
     ElementMetadata,
     EmailAddress,
@@ -36,6 +38,7 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
+from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -46,6 +49,10 @@ from unstructured.partition.text_type import (
 from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
+
+if TYPE_CHECKING:
+    from unstructured.vlm import VLM
+    from unstructured.vlm.runtime import VLMRun
 
 DETECTION_ORIGIN = "pptx"
 
@@ -138,6 +145,7 @@ def partition_pptx(
     infer_table_structure: bool = True,
     starting_page_number: int = 1,
     strategy: str = PartitionStrategy.FAST,
+    vlm: VLM | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partition PowerPoint document in .pptx format into its document elements.
@@ -164,7 +172,17 @@ def partition_pptx(
         Indicates what page number should be assigned to the first slide in the presentation.
         This information will be reflected in elements' metadata and can be be especially
         useful when partitioning a document that is part of a larger document.
+    vlm
+        Optional recognition provider/cache configuration. Recognizes isolated visible pictures in
+        slide order without sending native text, tables, or the presentation file.
     """
+    vlm_run = None
+    if strategy == PartitionStrategy.VLM:
+        raise UnsupportedFileFormatError("The vlm strategy supports PDF, PNG and JPEG only.")
+    if vlm is not None or strategy == PartitionStrategy.VLM_ENRICH:
+        from unstructured.vlm.runtime import resolve_vlm
+
+        strategy, vlm_run = resolve_vlm(strategy, vlm, default_strategy=PartitionStrategy.FAST)
     opts = PptxPartitionerOptions(
         file=file,
         file_path=filename,
@@ -174,6 +192,7 @@ def partition_pptx(
         infer_table_structure=infer_table_structure,
         strategy=strategy,
         starting_page_number=starting_page_number,
+        vlm_run=vlm_run,
     )
 
     return list(_PptxPartitioner.iter_presentation_elements(opts))
@@ -209,6 +228,17 @@ class _PptxPartitioner:
             yield from self._iter_maybe_slide_notes(slide)
 
             title_shape, shapes = self._order_shapes(slide)
+
+            self._slide_pictures = None
+            if self._opts.vlm_run is not None:
+                from unstructured.partition.vlm_slides import SlidePictures
+
+                self._slide_pictures = SlidePictures(
+                    slide,
+                    self._presentation.slide_width,
+                    self._presentation.slide_height,
+                    self._shape_slide_box,
+                )
 
             for shape in shapes:
                 if shape.has_table:
@@ -262,6 +292,28 @@ class _PptxPartitioner:
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
+        if self._opts.vlm_run is not None:
+            from unstructured.partition.vlm_office import recognize_picture
+
+            layout = self._slide_pictures
+            assert layout is not None
+            box, safe = layout.position(picture)
+            metadata = self._opts.text_metadata()
+            metadata.vlm_source = {"slide": self._opts.page_number, "shape_id": picture.shape_id}
+            if box is not None and layout.width and layout.height:
+                metadata.vlm_source["bbox_emu"] = list(box)
+                left, top, right, bottom = (value / 9525 for value in box)
+                metadata.coordinates = CoordinatesMetadata(
+                    ((left, top), (left, bottom), (right, bottom), (right, top)),
+                    PixelSpace(width=layout.width / 9525, height=layout.height / 9525),
+                )
+            if not safe:
+                yield from self._opts.vlm_run.skipped(metadata)
+            else:
+                yield from recognize_picture(
+                    self._opts.vlm_run, picture.element, picture.part, metadata
+                )
+            return
         # -- delegate this job to the pluggable Picture partitioner --
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
@@ -366,7 +418,10 @@ class _PptxPartitioner:
                 else:
                     yield shape
 
-        def sort_key(shape: BaseShape) -> tuple[int, int]:
+        def sort_key(shape: BaseShape) -> tuple[float, float]:
+            if self._opts.vlm_run is not None:
+                left, top, _, _ = self._shape_slide_box(shape)
+                return top or 0, left or 0
             return shape.top or 0, shape.left or 0
 
         return slide.shapes.title, sorted(iter_shapes(slide.shapes), key=sort_key)
@@ -396,7 +451,7 @@ class _PptxPartitioner:
         return visible_width * visible_height < 0.5 * width * height
 
     def _shape_slide_box(
-        self, shape: Shape
+        self, shape: BaseShape
     ) -> tuple[float | None, float | None, float | None, float | None]:
         """The bounding box of `shape` in slide coordinates.
 
@@ -491,6 +546,7 @@ class PptxPartitionerOptions:
         infer_table_structure: bool,
         strategy: str,
         starting_page_number: int = 1,
+        vlm_run: VLMRun | None = None,
     ):
         self._file = file
         self._file_path = file_path
@@ -499,6 +555,7 @@ class PptxPartitionerOptions:
         self._include_off_slide_shapes = include_off_slide_shapes
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
+        self.vlm_run = vlm_run
         # -- options object maintains page-number state --
         self._starting_page_number = starting_page_number
         self._page_counter = starting_page_number - 1

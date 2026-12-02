@@ -1,0 +1,68 @@
+diff --git a/prepline_general/api/models/form_params.py b/prepline_general/api/models/form_params.py
+--- a/prepline_general/api/models/form_params.py
++++ b/prepline_general/api/models/form_params.py
+@@ -153,8 +153,9 @@
+         strategy: Annotated[
+-            Literal["fast", "hi_res", "auto", "ocr_only"],
++            Literal["fast", "hi_res", "auto", "ocr_only", "vlm", "vlm_enrich"],
+             Form(
+                 title="Strategy",
+-                description="The strategy to use for partitioning PDF/image. Options are fast, hi_res, auto. Default: auto",
+-                examples=["auto", "hi_res"],
++                description="Default: auto. vlm submits a whole PDF/PNG/JPEG; vlm_enrich "
++                "recognizes visible pixels in PDF/DOCX/PPTX or standalone PNG/JPEG, retaining native text.",
++                examples=["auto", "vlm_enrich", "vlm"],
+             ),
+             BeforeValidator(SmartValueParser[str]().literal_value_stripped_or_first_element),
+diff --git a/prepline_general/api/general.py b/prepline_general/api/general.py
+--- a/prepline_general/api/general.py
++++ b/prepline_general/api/general.py
+@@ -32,3 +32,4 @@
+ from unstructured.documents.elements import Element
+ from unstructured.partition.auto import partition
++from unstructured.partition.common import UnsupportedFileFormatError
+ from unstructured.staging.base import (
+@@ -39,3 +40,4 @@
+     elements_from_json,
+ )
++from unstructured.vlm import VLMConfigurationError, VLMServiceError
+ from unstructured_inference.models.base import UnknownModelException
+@@ -320,3 +322,3 @@
+     enable_parallel_mode = os.environ.get("UNSTRUCTURED_PARALLEL_MODE_ENABLED", "false")
+-    pdf_parallel_mode_enabled = enable_parallel_mode == "true"
++    pdf_parallel_mode_enabled = enable_parallel_mode == "true" and strategy not in ("vlm", "vlm_enrich")
+     if starting_page_number is None:
+@@ -400,2 +402,10 @@
++    except UnsupportedFileFormatError as exc:
++        if strategy not in ("vlm", "vlm_enrich"):
++            raise
++        raise HTTPException(status_code=400, detail="Unsupported file type for VLM strategy") from exc
++    except VLMConfigurationError as exc:
++        raise HTTPException(status_code=503, detail="VLM service is not configured") from exc
++    except VLMServiceError as exc:
++        raise HTTPException(status_code=502, detail="VLM recognition failed") from exc
+     except OSError as e:
+         if isinstance(e.args[0], str) and (
+@@ -518,4 +528,4 @@
+ def _validate_strategy(strategy: str) -> str:
+     strategy = strategy.lower()
+-    strategies = ["fast", "hi_res", "auto", "ocr_only"]
++    strategies = ["fast", "hi_res", "auto", "ocr_only", "vlm", "vlm_enrich"]
+     if strategy not in strategies:
+diff --git a/pyproject.toml b/pyproject.toml
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -10,5 +10,5 @@
+     "uvicorn >=0.40.0, <1.0.0",
+     "backoff >=2.2.1, <3.0.0",
+-    "pandas >=3.0.0, <4.0.0",
++    "pandas >=2.3.3, <3.0.0",
+     "psutil >=7.0.0, <8.0.0",
+     "pypdf >=6.0.0, <7.0.0",
+@@ -19,5 +19,5 @@
+ smoke = [
+     "pytest >=9.0.2, <10.0.0",
+-    "pandas >=3.0.0, <4.0.0",
++    "pandas >=2.3.3, <3.0.0",
+     "requests >=2.32.0, <3.0.0",
+ ]

@@ -12,6 +12,7 @@ env:
 
 jobs:
   set-short-sha:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: ubuntu-latest
     outputs:
       short_sha: ${{ steps.set_short_sha.outputs.short_sha }}

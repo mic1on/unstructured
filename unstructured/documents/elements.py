@@ -218,6 +218,8 @@ class ElementMetadata:
     # -- DOCX only for now, where `category_depth` alone cannot tell a document title from a
     # -- first-level heading (both are 0). See `partition.docx` and issue #4557. --
     style_name: Optional[str]
+    vlm_status: Optional[str]
+    vlm_source: Optional[dict[str, Any]]
 
     # -- used for Table elements to capture rows/col structure --
     text_as_html: Optional[str]
@@ -295,6 +297,8 @@ class ElementMetadata:
         segment_end_seconds: Optional[float] = None,
         segment_start_seconds: Optional[float] = None,
         style_name: Optional[str] = None,
+        vlm_status: Optional[str] = None,
+        vlm_source: Optional[dict[str, Any]] = None,
     ) -> None:
         self.attached_to_filename = attached_to_filename
         self.bcc_recipient = bcc_recipient
@@ -350,6 +354,8 @@ class ElementMetadata:
         self.segment_end_seconds = segment_end_seconds
         self.segment_start_seconds = segment_start_seconds
         self.style_name = style_name
+        self.vlm_status = vlm_status
+        self.vlm_source = vlm_source
 
     def __eq__(self, other: object) -> bool:
         """Implments equivalence, like meta == other_meta.
@@ -587,6 +593,8 @@ class ConsolidationStrategy(enum.Enum):
             "text_as_html": cls.STRING_CONCATENATE,
             "table_as_cells": cls.FIRST,  # -- only occurs in Table --
             "table_extraction_method": cls.FIRST,
+            "vlm_source": cls.DROP,
+            "vlm_status": cls.DROP,
             "table_id": cls.DROP,  # -- added by chunking, not before --
             "chunk_index": cls.DROP,  # -- added by chunking, not before --
             "num_carried_over_header_rows": cls.DROP,  # -- added by chunking, not before --

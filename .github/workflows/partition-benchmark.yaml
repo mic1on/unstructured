@@ -38,6 +38,7 @@ env:
 
 jobs:
   setup:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

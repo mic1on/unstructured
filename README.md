@@ -52,6 +52,8 @@ The `unstructured` library provides open-source components for ingesting and pre
 
 ## :eight_pointed_black_star: Quick Start
 
+This fork also supports [opt-in whole-file VLM and mixed text/image recognition](docs/plans/vlm-image-enrichment.md), with a synchronous provider and optional cross-document cache. The default `partition()` behavior is unchanged.
+
 There are several ways to use the `unstructured` library:
 * [Run the library in a container](https://github.com/Unstructured-IO/unstructured#run-the-library-in-a-container) or
 * Install the library
