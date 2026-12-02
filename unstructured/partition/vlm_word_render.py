@@ -25,6 +25,9 @@ _MAX_EXPANDED = 128 * 1024**2
 _MAX_PICTURES = 512
 _OFFICE_RESTART = 81
 _FIELDS = {"PAGE", "NUMPAGES", "PAGEREF", "REF", "TOC", "SEQ", "HYPERLINK"}
+_TABLE_FORMULA = re.compile(
+    r"=\w+\((?:above|below|left|right)\)(?:\s+\\[#*].*)?", re.IGNORECASE | re.DOTALL
+)
 _FILTER = 'pdf:writer_pdf_Export:{"UseTaggedPDF":{"type":"boolean","value":"true"}}'
 _IMAGE_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"
 _BLIP = "*/" + "/".join(
@@ -81,8 +84,10 @@ def _safe_xml(name: str, root) -> bool:
     ):
         return False
     for field in root.iter(qn("w:instrText"), qn("w:fldSimple")):
-        instruction = (field.get(qn("w:instr")) or field.text or "").strip().split()
-        if not instruction or instruction[0].upper() not in _FIELDS:
+        instruction = (field.get(qn("w:instr")) or field.text or "").strip()
+        if not instruction or not (
+            instruction.split()[0].upper() in _FIELDS or _TABLE_FORMULA.fullmatch(instruction)
+        ):
             return False
     return True
 

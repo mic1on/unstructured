@@ -4,6 +4,7 @@ from zipfile import ZipFile
 import docx
 import pikepdf
 import pytest
+from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from lxml import etree
 from PIL import Image
@@ -104,3 +105,48 @@ def test_external_picture_never_enters_local_office_renderer(tmp_path):
     document.save(data)
     with pytest.raises(ValueError):
         _tagged_copy(data.getvalue(), tmp_path / "not-rendered.docx")
+
+
+def _formula_field(paragraph, instruction):
+    run = paragraph.add_run()
+    begin = OxmlElement("w:fldChar")
+    begin.set(qn("w:fldCharType"), "begin")
+    instr = OxmlElement("w:instrText")
+    instr.set(qn("xml:space"), "preserve")
+    instr.text = f" {instruction} "
+    separate = OxmlElement("w:fldChar")
+    separate.set(qn("w:fldCharType"), "separate")
+    text = OxmlElement("w:t")
+    text.text = "0"
+    end = OxmlElement("w:fldChar")
+    end.set(qn("w:fldCharType"), "end")
+    for node in (begin, instr, separate, text, end):
+        run._r.append(node)
+
+
+@pytest.mark.parametrize(
+    ("instruction", "allowed"),
+    [
+        ("=SUM(ABOVE)", True),
+        ('=SUM(ABOVE) \\# "0.00"', True),
+        ("=AVERAGE(LEFT) \\* MERGEFORMAT", True),
+        ('INCLUDETEXT "https://example.invalid/table" \\* MERGEFORMAT', False),
+        ("DDEAUTO cmd.exe", False),
+    ],
+)
+def test_only_local_table_formulas_enter_local_office_renderer(tmp_path, instruction, allowed):
+    document = docx.Document()
+    table = document.add_table(rows=2, cols=1)
+    table.cell(0, 0).text = "100"
+    _formula_field(table.cell(1, 0).paragraphs[0], instruction)
+    blob = BytesIO()
+    Image.new("RGB", (24, 16), "navy").save(blob, "PNG")
+    document.add_paragraph().add_run().add_picture(BytesIO(blob.getvalue()))
+    data = BytesIO()
+    document.save(data)
+    if not allowed:
+        with pytest.raises(ValueError):
+            _tagged_copy(data.getvalue(), tmp_path / "not-rendered.docx")
+        return
+    tokens = _tagged_copy(data.getvalue(), tmp_path / "tagged.docx")
+    assert len(tokens) == 1
