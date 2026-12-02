@@ -4,7 +4,13 @@ import pytest
 from PIL import Image as PILImage
 from pypdf import PdfReader, PdfWriter
 from pypdf.annotations import Link
-from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject, NumberObject
+from pypdf.generic import (
+    ArrayObject,
+    DecodedStreamObject,
+    DictionaryObject,
+    NameObject,
+    NumberObject,
+)
 
 from unstructured.documents.elements import Image, PageBreak
 from unstructured.partition.auto import partition
@@ -155,6 +161,29 @@ def test_scan_composed_of_image_strips_is_submitted_as_one_page():
         assert image.size == (240, 320)
 
 
+@pytest.mark.parametrize("rotation", [0, 180])
+def test_scanned_page_with_rotation_and_cropbox_is_submitted_as_one_page(rotation):
+    data = _pdf(
+        [("q 240 0 0 160 0 0 cm /Img Do Q\nq 240 0 0 160 0 160 cm /Img Do Q", _image((240, 160)))]
+    )
+    writer = PdfWriter()
+    writer.append(PdfReader(io.BytesIO(data)))
+    page = writer.pages[0]
+    page[NameObject("/CropBox")] = ArrayObject(
+        [NumberObject(0), NumberObject(0), NumberObject(240), NumberObject(160)]
+    )
+    if rotation:
+        page[NameObject("/Rotate")] = NumberObject(rotation)
+    source = io.BytesIO()
+    writer.write(source)
+    provider = RecordingProvider()
+    partition_pdf(file=io.BytesIO(source.getvalue()), vlm=VLM(provider))
+
+    assert len(provider.requests) == 1
+    with PILImage.open(io.BytesIO(provider.requests[0].content)) as image:
+        assert image.size == (240, 160)
+
+
 def test_disjoint_images_without_text_are_recognized_and_anchored_separately():
     first = _image()
     second = PILImage.new("RGB", (40, 20), "green")
@@ -184,7 +213,7 @@ def test_disjoint_images_without_text_are_recognized_and_anchored_separately():
             assert image.convert("RGB").tobytes() == original.tobytes()
 
 
-def test_clipped_nominal_tiles_cannot_authorize_a_full_page_request():
+def test_clipped_nominal_tiles_can_only_be_sent_as_the_whole_page():
     upper = PILImage.new("RGB", (240, 160), "green")
     data = _pdf(
         [
@@ -196,12 +225,11 @@ def test_clipped_nominal_tiles_cannot_authorize_a_full_page_request():
         ]
     )
     provider = RecordingProvider()
-    elements = partition_pdf(file=io.BytesIO(data), vlm=VLM(provider))
-    assert len(elements) == len(provider.requests) == 2
-    for request in provider.requests:
-        with PILImage.open(io.BytesIO(request.content)) as image:
-            assert image.size == (240, 160)
-            assert (255, 0, 0) not in set(image.convert("RGB").getdata())
+    partition_pdf(file=io.BytesIO(data), vlm=VLM(provider))
+
+    assert len(provider.requests) == 1
+    with PILImage.open(io.BytesIO(provider.requests[0].content)) as image:
+        assert image.size == (240, 320)
 
 
 def test_failed_scan_preserves_hidden_text_and_page_break():
@@ -290,7 +318,30 @@ def test_native_text_only_matches_fast_without_calling_provider():
     assert provider.requests == []
 
 
-def test_annotation_keeps_image_local_without_suppressing_native_text():
+def _visible_annotation(writer, rect):
+    appearance = DecodedStreamObject()
+    appearance.update(
+        {
+            NameObject("/Type"): NameObject("/XObject"),
+            NameObject("/Subtype"): NameObject("/Form"),
+            NameObject("/BBox"): ArrayObject(
+                [NumberObject(0), NumberObject(0)]
+                + [NumberObject(rect[2] - rect[0]), NumberObject(rect[3] - rect[1])]
+            ),
+        }
+    )
+    appearance.set_data(b"1 0 0 rg 0 0 1000 1000 re f")
+    return DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Annot"),
+            NameObject("/Subtype"): NameObject("/Square"),
+            NameObject("/Rect"): ArrayObject([NumberObject(value) for value in rect]),
+            NameObject("/AP"): DictionaryObject({NameObject("/N"): writer._add_object(appearance)}),
+        }
+    )
+
+
+def test_link_annotation_over_image_does_not_hide_the_picture():
     data = _pdf([(_text("Details", 300) + "q 60 0 0 40 12 160 cm /Img Do Q", _image())])
     writer = PdfWriter()
     writer.append(PdfReader(io.BytesIO(data)))
@@ -299,9 +350,38 @@ def test_annotation_keeps_image_local_without_suppressing_native_text():
     writer.write(source)
     provider = RecordingProvider()
     elements = partition_pdf(file=io.BytesIO(source.getvalue()), vlm=VLM(provider))
+
+    assert len(provider.requests) == 1
+    assert any(el.text == "Details" for el in elements)
+    assert not any(isinstance(el, Image) and el.metadata.vlm_status == "unsafe" for el in elements)
+
+
+def test_visible_annotation_over_image_keeps_it_local_without_suppressing_native_text():
+    data = _pdf([(_text("Details", 300) + "q 60 0 0 40 12 160 cm /Img Do Q", _image())])
+    writer = PdfWriter()
+    writer.append(PdfReader(io.BytesIO(data)))
+    writer.add_annotation(0, _visible_annotation(writer, (20, 170, 50, 190)))
+    source = io.BytesIO()
+    writer.write(source)
+    provider = RecordingProvider()
+    elements = partition_pdf(file=io.BytesIO(source.getvalue()), vlm=VLM(provider))
+
     assert provider.requests == []
     assert any(el.text == "Details" for el in elements)
     assert any(isinstance(el, Image) and el.metadata.vlm_status == "unsafe" for el in elements)
+
+
+def test_visible_annotation_away_from_image_does_not_hide_the_picture():
+    data = _pdf([(_text("Details", 300) + "q 60 0 0 40 12 160 cm /Img Do Q", _image())])
+    writer = PdfWriter()
+    writer.append(PdfReader(io.BytesIO(data)))
+    writer.add_annotation(0, _visible_annotation(writer, (100, 220, 160, 280)))
+    source = io.BytesIO()
+    writer.write(source)
+    provider = RecordingProvider()
+    partition_pdf(file=io.BytesIO(source.getvalue()), vlm=VLM(provider))
+
+    assert len(provider.requests) == 1
 
 
 def test_picture_reused_in_presentation_rebinds_cached_result(tmp_path):

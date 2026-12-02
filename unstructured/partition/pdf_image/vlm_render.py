@@ -12,7 +12,7 @@ from ctypes import byref
 import pypdfium2 as pdfium
 from pypdfium2 import raw
 
-from unstructured.partition.pdf_image.vlm_geometry import Box, tiles_page
+from unstructured.partition.pdf_image.vlm_geometry import Box, coverage
 
 MAX_PIXELS = 12_000_000
 
@@ -28,6 +28,20 @@ def _intersects(first: Box, second: Box) -> bool:
         and first[1] < second[3]
         and first[3] > second[1]
     )
+
+
+def _covered_by_annotation(page: pdfium.PdfPage, box: Box) -> bool:
+    """True when an annotation with a visible appearance overlaps the requested region."""
+    for index in range(raw.FPDFPage_GetAnnotCount(page)):
+        annot = raw.FPDFPage_GetAnnot(page, index)
+        if not raw.FPDFAnnot_HasKey(annot, b"AP"):
+            continue
+        rect = raw.FS_RECTF()
+        if raw.FPDFAnnot_GetRect(annot, byref(rect)) and _intersects(
+            box, (rect.left, rect.bottom, rect.right, rect.top)
+        ):
+            return True
+    return False
 
 
 def _visible_regions(page: pdfium.PdfPage, box: Box, scan: bool) -> list[tuple[float, Box]]:
@@ -46,22 +60,24 @@ def _visible_regions(page: pdfium.PdfPage, box: Box, scan: bool) -> list[tuple[f
         if obj.type != raw.FPDF_PAGEOBJ_IMAGE or (not scan and not _matches(box, bounds)):
             return []
         matrix = obj.get_matrix()
-        if matrix.b or matrix.c or matrix.a <= 0 or matrix.d <= 0:
+        if matrix.b or matrix.c or matrix.a == 0 or matrix.d == 0:
             return []
-        if scan:
+        if not scan and (matrix.a < 0 or matrix.d < 0):
+            return []
+        active = raw.FPDF_BOOL()
+        if not raw.FPDFPageObj_GetIsActive(obj, byref(active)) or not active.value:
+            return []
+        if not scan:
             clip = raw.FPDFPageObj_GetClipPath(obj)
-            active = raw.FPDF_BOOL()
             if (
-                not raw.FPDFPageObj_GetIsActive(obj, byref(active))
-                or not active.value
-                or (clip and raw.FPDFClipPath_CountPaths(clip) > 0)
+                (clip and raw.FPDFClipPath_CountPaths(clip) > 0)
                 or raw.FPDFPageObj_HasTransparency(obj)
                 or raw.FPDFPageObj_CountMarks(obj) != 0
             ):
                 return []
         width, height = obj.get_px_size()
         span_x, span_y = bounds[2] - bounds[0], bounds[3] - bounds[1]
-        if min(width, height, span_x, span_y) <= 0 or width * height > MAX_PIXELS:
+        if min(width, height, span_x, span_y) <= 0 or (not scan and width * height > MAX_PIXELS):
             return []
         candidates.append((min(width / span_x, height / span_y), bounds))
     return candidates if scan or len(candidates) == 1 else []
@@ -71,24 +87,27 @@ def render(
     data: bytes, index: int, box: Box, size: tuple[float, float], password: str | None, scan: bool
 ) -> bytes | None:
     with pdfium.PdfDocument(data, password=password) as document, closing(document[index]) as page:
-        if (
-            page.get_rotation()
-            or not _matches(page.get_bbox(), (0, 0, *size))
-            or raw.FPDFPage_GetAnnotCount(page) != 0
-        ):
+        if scan:
+            box = page.get_bbox()
+        elif page.get_rotation() or not _matches(page.get_bbox(), (0, 0, *size)):
+            return None
+        if _covered_by_annotation(page, box):
             return None
         images = _visible_regions(page, box, scan)
-        if not images or (scan and not tiles_page([bounds for _, bounds in images], size)):
+        if not images:
+            return None
+        if scan and coverage([bounds for _, bounds in images], box) < 0.9:
             return None
         left, bottom, right, top = box
+        width, height = right - left, top - bottom
         scale = min(
             max(density for density, _ in images),
-            math.sqrt(MAX_PIXELS / ((right - left) * (top - bottom))),
+            math.sqrt(MAX_PIXELS / (width * height)),
             8.0,
         )
-        if max(size) * scale > 1_000_000:
+        if max(width, height) * scale > 1_000_000:
             return None
-        crop = (left, bottom, size[0] - right, size[1] - top)
+        crop = (0, 0, 0, 0) if scan else (left, bottom, size[0] - right, size[1] - top)
         if min(crop) < 0:
             return None
         with closing(page.render(scale=scale, crop=crop, draw_annots=True)) as bitmap:

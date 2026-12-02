@@ -32,7 +32,7 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
     open_pdfminer_pages_generator,
     rect_to_bbox,
 )
-from unstructured.partition.pdf_image.vlm_geometry import Box, tiles_page
+from unstructured.partition.pdf_image.vlm_geometry import Box
 from unstructured.partition.utils.config import env_config
 from unstructured.partition.utils.constants import SORT_MODE_BASIC
 from unstructured.partition.utils.sorting import sort_page_elements
@@ -195,18 +195,13 @@ def partition_visual(
             hidden = _hidden_text_boxes(layout)
 
             simple_page = (
-                not page.annots
-                and not page.rotate
+                not page.rotate
                 and tuple(page.cropbox) == tuple(page.mediabox)
                 and tuple(page.mediabox[:2]) == (0, 0)
             )
             boxes = [picture.bbox for picture in pictures]
             scan_bitmap = None
-            if (
-                simple_page
-                and tiles_page(boxes, dimensions)
-                and all(_text_bounds(element) in hidden for element in native)
-            ):
+            if all(_text_bounds(element) in hidden for element in native):
                 scan_bitmap = _render_region(
                     data, index, (0, 0, *dimensions), dimensions, password, scan=True
                 )
