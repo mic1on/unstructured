@@ -1,0 +1,96 @@
+name: VLM API
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    tags: ['vlm-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    if: github.repository == 'mic1on/unstructured'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86
+        with:
+          python-version: '3.12'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmagic1 libreoffice-writer fonts-liberation libseccomp2
+      - run: uv sync --locked --extra vlm --group test
+      - run: uv pip install --no-deps 'https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl#sha256=1932429db727d4bff3deed6b34cfc05df17794f4a52eeb26cf8928f7c1a0fb85'
+      - run: uv run --no-sync pytest -q test_unstructured/partition/test_vlm_*.py test_unstructured/partition/test_docx.py
+
+  image:
+    if: github.repository == 'mic1on/unstructured'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+      - run: docker build -f docker/vlm-api/Dockerfile -t vlm-tested .
+      - run: docker run --rm --network none --entrypoint python -v "$PWD/docker/vlm-api/smoke.py:/tmp/smoke.py:ro" vlm-tested /tmp/smoke.py
+      - if: startsWith(github.ref, 'refs/tags/vlm-v')
+        run: docker save vlm-tested | gzip -1 > "$RUNNER_TEMP/vlm-image.tar.gz"
+      - if: startsWith(github.ref, 'refs/tags/vlm-v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ runner.temp }}/vlm-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    needs: [sdk, image]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/vlm-v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/mic1on/unstructured-vlm-api
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          fetch-depth: 0
+      - name: Check release tag and reviewed ancestry
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^vlm-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: image-*
+          path: ${{ runner.temp }}/images
+      - uses: docker/login-action@184bdaa0721073962dff0199f1fb9940f07167d1
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Publish the tested images and record their manifest digest
+        run: |
+          for arch in amd64 arm64; do
+            docker load -i "$RUNNER_TEMP/images/image-$arch/vlm-image.tar.gz"
+            [[ "$(docker inspect --format '{{.Architecture}}' vlm-tested)" == "$arch" ]]
+            docker tag vlm-tested "$IMAGE:$GITHUB_SHA-$arch"
+            docker push "$IMAGE:$GITHUB_SHA-$arch"
+            docker image rm vlm-tested "$IMAGE:$GITHUB_SHA-$arch"
+          done
+          tag="$IMAGE:${GITHUB_REF_NAME#vlm-v}"
+          docker buildx imagetools create -t "$tag" "$IMAGE:$GITHUB_SHA-amd64" "$IMAGE:$GITHUB_SHA-arm64"
+          digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}')
+          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "\`$IMAGE@$digest\`" >> "$GITHUB_STEP_SUMMARY"

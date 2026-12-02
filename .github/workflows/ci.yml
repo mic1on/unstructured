@@ -22,7 +22,7 @@ env:
 jobs:
   check-version:
     # Pushes have already landed; enforce ordering before merge, including the queue.
-    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+    if: github.repository == 'Unstructured-IO/unstructured' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     steps:
       # Keep the default PR merge ref: a stale head can contain an old version.
@@ -45,6 +45,7 @@ jobs:
           bash scripts/check-new-release-version.sh
 
   setup:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -61,6 +62,7 @@ jobs:
       run: uv lock --check
 
   check-licenses:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: [ "3.12" ]
@@ -74,6 +76,7 @@ jobs:
         run: make check-licenses
 
   lint:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -92,6 +95,7 @@ jobs:
       run: make check
 
   shellcheck:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -99,6 +103,7 @@ jobs:
         uses: ludeeus/action-shellcheck@master
 
   shfmt:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -109,6 +114,7 @@ jobs:
 
 
   test_unit:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -137,6 +143,7 @@ jobs:
       run: make test-langdetect-rs CI=true UNSTRUCTURED_INCLUDE_DEBUG_METADATA=true
 
   test_unit_no_extras:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -159,6 +166,7 @@ jobs:
         make test-no-extras CI=true
 
   test_unit_dependency_extras:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.11", "3.12", "3.13"]
@@ -215,6 +223,7 @@ jobs:
         make test-extra-${{ matrix.extra }} CI=true
 
   test_ingest_src:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.12"]
@@ -281,6 +290,7 @@ jobs:
         uv run --no-sync ./test_unstructured_ingest/test-ingest-src.sh
 
   test_json_to_html:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.12"]
@@ -298,6 +308,7 @@ jobs:
         uv run --no-sync ./test_unstructured_ingest/check-diff-expected-output-html.sh
 
   test_json_to_markdown:
+    if: github.repository == 'Unstructured-IO/unstructured'
     strategy:
       matrix:
         python-version: ["3.12"]
@@ -317,6 +328,7 @@ jobs:
   # TODO - figure out best practice for caching docker images
   # (Using the virtualenv to get pytest)
   test_dockerfile:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: opensource-linux-8core
     steps:
       - uses: actions/checkout@v4

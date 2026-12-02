@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import IO, Any, Optional
+from typing import IO, TYPE_CHECKING, Any, Optional
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.documents.elements import Element, process_metadata
@@ -10,6 +10,9 @@ from unstructured.partition.common.lang import check_language_args
 from unstructured.partition.pdf import partition_pdf_or_image
 from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.telemetry import partition_runtime_telemetry
+
+if TYPE_CHECKING:
+    from unstructured.vlm.runtime import VLM, VLMRun
 
 
 @partition_runtime_telemetry()
@@ -36,6 +39,7 @@ def partition_image(
     extract_forms: bool = False,
     form_extraction_skip_tables: bool = True,
     password: Optional[str] = None,
+    vlm: VLM | VLMRun | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Parses an image into a list of interpreted elements.
@@ -59,8 +63,9 @@ def partition_image(
         The languages present in the document, for use in partitioning and/or OCR. To use a language
         with Tesseract, you'll first need to install the appropriate Tesseract language pack.
     strategy
-        The strategy to use for partitioning the image. Valid strategies are "hi_res" and
-        "ocr_only". When using the "hi_res" strategy, the function uses a layout detection
+        "vlm_enrich" recognizes only the visible pixels of a single PNG/JPEG. Explicit "vlm" uploads
+        the original PNG/JPEG to the configured visual recognition provider.
+        The "hi_res" strategy uses a layout detection
         model if to identify document elements. When using the "ocr_only" strategy,
         partition_image simply extracts the text from the document using OCR and processes it.
         The default strategy is `hi_res`.
@@ -121,5 +126,6 @@ def partition_image(
         extract_forms=extract_forms,
         form_extraction_skip_tables=form_extraction_skip_tables,
         password=password,
+        vlm=vlm,
         **kwargs,
     )

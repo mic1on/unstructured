@@ -13,6 +13,8 @@ def validate_strategy(strategy: str, is_image: bool = False):
         PartitionStrategy.FAST,
         PartitionStrategy.OCR_ONLY,
         PartitionStrategy.HI_RES,
+        PartitionStrategy.VLM,
+        PartitionStrategy.VLM_ENRICH,
     ]
     if strategy not in valid_strategies:
         raise ValueError(f"{strategy} is not a valid strategy.")
@@ -31,6 +33,8 @@ def determine_pdf_or_image_strategy(
 ):
     """Determines what strategy to use for processing PDFs or images, accounting for fallback
     logic if some dependencies are not available."""
+    if strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+        return strategy
     pytesseract_installed = dependency_exists("unstructured_pytesseract")
     unstructured_inference_installed = dependency_exists("unstructured_inference")
 
@@ -92,6 +96,8 @@ def pdf_strategy_can_resolve_to_fast(strategy: str) -> bool:
     `unstructured_inference` nor `unstructured_pytesseract` is installed, and `ocr_only` only when
     `unstructured_pytesseract` is not installed.
     """
+    if strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+        return False
     if strategy == PartitionStrategy.HI_RES:
         return not dependency_exists("unstructured_inference") and not dependency_exists(
             "unstructured_pytesseract"

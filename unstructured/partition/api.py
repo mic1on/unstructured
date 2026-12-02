@@ -22,6 +22,20 @@ DEFAULT_RETRIES_MAX_ELAPSED_TIME_SEC = 1800000
 DEFAULT_RETRIES_CONNECTION_ERRORS = True
 
 
+def _uses_vlm(request_kwargs: dict[str, Any]) -> bool:
+    strategy = request_kwargs.get("strategy")
+    if not isinstance(strategy, str):
+        return False
+    strategy = strategy.replace("'", "").replace('"', "")
+    if strategy not in ("vlm", "vlm_enrich"):
+        return False
+    for option in ("split_pdf_page_range", "vlm_model_provider", "vlm_model"):
+        if request_kwargs.get(option) is not None:
+            raise ValueError(f"{option} is not supported by the self-hosted VLM strategies")
+    request_kwargs["strategy"] = strategy
+    return True
+
+
 @partition_runtime_telemetry()
 def partition_via_api(
     filename: Optional[str] = None,
@@ -76,9 +90,14 @@ def partition_via_api(
         Defines whether to retry on connection errors. Defaults to True.
     request_kwargs
         Additional parameters to pass to the data field of the request to the Unstructured API.
-        For example the `strategy` parameter.
+        For example the `strategy` parameter. The fork's `vlm` and `vlm_enrich` strategies send
+        one unsplit request, without retries. Configure the VLM provider on the server.
     """
     exactly_one(filename=filename, file=file)
+
+    uses_vlm = _uses_vlm(request_kwargs)
+    if uses_vlm:
+        request_kwargs["split_pdf_page"] = False
 
     if metadata_filename and file_filename:
         raise ValueError(
@@ -117,13 +136,17 @@ def partition_via_api(
         partition_parameters=shared.PartitionParameters(files=files, **request_kwargs)
     )
 
-    retries_config = get_retries_config(
-        retries_connection_errors=retries_connection_errors,
-        retries_exponent=retries_exponent,
-        retries_initial_interval=retries_initial_interval,
-        retries_max_elapsed_time=retries_max_elapsed_time,
-        retries_max_interval=retries_max_interval,
-        sdk=sdk,
+    retries_config = (
+        None
+        if uses_vlm
+        else get_retries_config(
+            retries_connection_errors=retries_connection_errors,
+            retries_exponent=retries_exponent,
+            retries_initial_interval=retries_initial_interval,
+            retries_max_elapsed_time=retries_max_elapsed_time,
+            retries_max_interval=retries_max_interval,
+            sdk=sdk,
+        )
     )
 
     response = sdk.general.partition(
@@ -271,6 +294,7 @@ def partition_multiple_via_api(
         "ACCEPT": "application/json",
         "UNSTRUCTURED-API-KEY": api_key,
     }
+    redirect_options = {"allow_redirects": False} if _uses_vlm(request_kwargs) else {}
 
     if metadata_filenames and file_filenames:
         raise ValueError(
@@ -303,6 +327,7 @@ def partition_multiple_via_api(
                 headers=headers,
                 data=request_kwargs,
                 files=_files,  # type: ignore
+                **redirect_options,
             )
 
     elif files is not None:
@@ -325,6 +350,7 @@ def partition_multiple_via_api(
             headers=headers,
             data=request_kwargs,
             files=_files,  # type: ignore
+            **redirect_options,
         )
 
     if response.status_code == 200:

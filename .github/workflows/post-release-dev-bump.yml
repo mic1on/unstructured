@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   bump:
+    if: github.repository == 'Unstructured-IO/unstructured'
     runs-on: ubuntu-latest
     steps:
       # Always use main's trusted scripts, including on manual re-runs.
