@@ -35,6 +35,12 @@ _BLIP = "*/" + "/".join(
 )
 
 
+class TaggedPictures(dict):
+    def __init__(self, tokens: dict[str, str], overflow: set[str]):
+        super().__init__(tokens)
+        self.overflow = frozenset(overflow)
+
+
 def picture_id(drawing) -> str | None:
     if len(drawing) != 1 or drawing[0].tag not in (qn("wp:inline"), qn("wp:anchor")):
         return None
@@ -92,10 +98,11 @@ def _safe_xml(name: str, root) -> bool:
     return True
 
 
-def _tagged_copy(data: bytes, destination: Path) -> dict[str, str]:
+def _tagged_copy(data: bytes, destination: Path) -> TaggedPictures:
     """Change only nonvisual alt text; leave geometry, overlays, relationships and flow intact."""
     prefix = secrets.token_hex(16)
     tokens = {}
+    overflow = set()
     parser = etree.XMLParser(resolve_entities=False, no_network=True)
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         entries = archive.infolist()
@@ -137,16 +144,17 @@ def _tagged_copy(data: bytes, destination: Path) -> dict[str, str]:
                                 or blips[0].get(qn("r:embed")) not in embedded
                             ):
                                 continue
+                            if len(tokens) >= _MAX_PICTURES:
+                                overflow.add(identifier)
+                                continue
                             token = f"{prefix}-{len(tokens)}"
                             tokens[token] = identifier
-                            if len(tokens) > _MAX_PICTURES:
-                                raise ValueError
                             prop = drawing[0].find(qn("wp:docPr"))
                             prop.set("descr", token)
                             prop.attrib.pop("title", None)
                         content = etree.tostring(root, encoding="UTF-8", xml_declaration=True)
                 output.writestr(name, content)
-    return tokens
+    return TaggedPictures(tokens, overflow)
 
 
 def _offline_command(work: Path) -> list[str] | None:
@@ -214,6 +222,7 @@ class RenderedWordPictures:
                     return
                 if not tokens:
                     return
+                self.reasons.update(dict.fromkeys(tokens.overflow, "render_picture_limit_exceeded"))
                 env = {
                     key: os.environ[key]
                     for key in ("PATH", "LANG", "LC_ALL", "FONTCONFIG_FILE", "FONTCONFIG_PATH")

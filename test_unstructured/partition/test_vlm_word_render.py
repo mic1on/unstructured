@@ -1,3 +1,4 @@
+import sys
 from io import BytesIO
 from zipfile import ZipFile
 
@@ -10,7 +11,7 @@ from lxml import etree
 from PIL import Image
 
 from unstructured.partition.pdf_image.vlm_word_pixels import write_crops
-from unstructured.partition.vlm_word_render import _tagged_copy
+from unstructured.partition.vlm_word_render import RenderedWordPictures, _tagged_copy
 
 
 def tagged_pdf(path, operations, duplicate=False):
@@ -105,6 +106,39 @@ def test_external_picture_never_enters_local_office_renderer(tmp_path):
     document.save(data)
     with pytest.raises(ValueError):
         _tagged_copy(data.getvalue(), tmp_path / "not-rendered.docx")
+
+
+def test_picture_limit_truncates_rendering_instead_of_rejecting_document(tmp_path, monkeypatch):
+    import unstructured.partition.vlm_word_render as word_render
+
+    monkeypatch.setattr(word_render, "_MAX_PICTURES", 1)
+    document = docx.Document()
+    identifiers = []
+    for _ in range(2):
+        blob = BytesIO()
+        Image.new("RGB", (1, 1), "navy").save(blob, "PNG")
+        document.add_paragraph().add_run().add_picture(BytesIO(blob.getvalue()))
+        identifiers.append(document.element.body.xpath(".//wp:docPr")[-1].get("id"))
+    output = BytesIO()
+    document.save(output)
+    tagged = _tagged_copy(output.getvalue(), tmp_path / "tagged.docx")
+    assert list(tagged.values()) == identifiers[:1]
+    assert tagged.overflow == {identifiers[1]}
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            word_render,
+            "_tagged_copy",
+            lambda data, destination: word_render.TaggedPictures({"first": "1"}, {identifiers[1]}),
+        )
+        patch.setattr(word_render, "_offline_command", lambda work: [sys.executable, "-c", "pass"])
+        patch.setattr(
+            word_render.shutil,
+            "which",
+            lambda name: "/bin/true" if name == "soffice" else None,
+        )
+        rendered = RenderedWordPictures(b"fixture")
+        assert rendered.reasons[identifiers[1]] == "render_picture_limit_exceeded"
 
 
 def _formula_field(paragraph, instruction):
