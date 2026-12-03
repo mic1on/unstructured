@@ -80,9 +80,7 @@ def _render_region(
     scan: bool,
     fallback: bool = False,
 ) -> Bitmap.Image | None:
-    request = json.dumps(
-        [number, box, page_size, password, scan, fallback]
-    ).encode() + b"\n"
+    request = json.dumps([number, box, page_size, password, scan, fallback]).encode() + b"\n"
     with suppress(ValueError, OSError, subprocess.SubprocessError):
         result = subprocess.run(
             [sys.executable, "-m", "unstructured.partition.pdf_image.vlm_render"],
@@ -250,10 +248,7 @@ def partition_visual(
                     if run.below_visible_size_threshold(right - left, top - bottom):
                         blocks = run.skipped(element.metadata, "below_image_size_threshold")
                         skipped_by_size = True
-                    elif (
-                        simple_page
-                        and _contains((0, 0, *dimensions), region.box)
-                    ):
+                    elif simple_page and _contains((0, 0, *dimensions), region.box):
                         bitmap = _render_region(
                             data, index, region.box, dimensions, password, scan=False
                         )

@@ -14,13 +14,13 @@ Box = tuple[float, float, float, float]
 
 class SlidePictures:
     def __init__(self, slide: Slide, width: int | None, height: int | None, slide_box: Callable):
-        from unstructured.partition.pptx import _group_transform
+        from unstructured.partition.pptx import _group_transform, _slide_is_hidden
 
         self.width, self.height = width, height
         self.paint_order: list[Box | None] = []
         self.pictures: dict[Any, tuple[int, Box | None]] = {}
         self.uncertain = (
-            slide.element.get("show") in ("0", "false")
+            _slide_is_hidden(slide)
             or bool(
                 slide.element.xpath(
                     ".//p:timing | .//p:controls | .//*[local-name()='AlternateContent']"
