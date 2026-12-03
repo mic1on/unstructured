@@ -1,4 +1,5 @@
 import json
+import logging
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
@@ -165,3 +166,21 @@ def test_official_endpoint_requires_explicit_configuration(monkeypatch):
     monkeypatch.delenv("UNSTRUCTURED_VLM_TOKEN", raising=False)
     with pytest.raises(VLMConfigurationError, match="TOKEN"):
         PaddleJobs.from_env()
+
+
+def test_jobs_logs_http_and_job_progress_without_credentials(caplog):
+    caplog.set_level(logging.INFO, logger="unstructured")
+    with jobs_server() as (endpoint, _):
+        provider = PaddleJobs(endpoint=endpoint, token="test-only", poll_interval=0.001)
+        provider.recognize(VLMRequest("image", "image/png", b"sample"))
+    messages = "\n".join(record.getMessage() for record in caplog.records)
+    assert "VLM request started: scope=image media_type=image/png bytes=6" in messages
+    assert "VLM job submitted: job=one" in messages
+    assert "VLM job poll: job=one state=running" in messages
+    assert "VLM job poll: job=one state=done" in messages
+    assert "VLM job completed: job=one" in messages
+    assert "VLM HTTP request: method=POST" in messages
+    assert "VLM HTTP request: method=GET" in messages
+    assert "VLM result downloaded: job=one" in messages
+    assert "test-only" not in messages
+    assert "sample" not in messages

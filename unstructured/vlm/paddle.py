@@ -15,6 +15,7 @@ import nh3
 import requests
 
 from unstructured.common.html_table import HtmlTable
+from unstructured.logger import logger
 from unstructured.vlm.types import VLMBlock, VLMConfigurationError, VLMRequest, VLMServiceError
 
 DEFAULT_ENDPOINT = "https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
@@ -171,6 +172,15 @@ class PaddleJobs:
         suffix = {"application/pdf": "pdf", "image/png": "png", "image/jpeg": "jpg"}[
             request.media_type
         ]
+        started = time.monotonic()
+        logger.info(
+            "VLM request started: scope=%s media_type=%s bytes=%d model=%s endpoint=%s",
+            request.scope,
+            request.media_type,
+            len(request.content),
+            self.model,
+            urlsplit(self.endpoint).netloc,
+        )
         deadline = time.monotonic() + self.timeout
 
         def remaining() -> float:
@@ -180,18 +190,47 @@ class PaddleJobs:
             return min(seconds, 30.0)
 
         def read(session, method: str, url: str, limit: int, **kwargs) -> bytes:
-            with session.request(
-                method, url, timeout=remaining(), allow_redirects=False, stream=True, **kwargs
-            ) as response:
-                if not 200 <= response.status_code < 300:
-                    raise VLMServiceError(f"VLM service returned HTTP {response.status_code}")
-                body = bytearray()
-                for chunk in response.iter_content(chunk_size=65536):
-                    remaining()
-                    if len(body) + len(chunk) > limit:
-                        raise VLMServiceError("VLM response size exceeded")
-                    body.extend(chunk)
-                return bytes(body)
+            host = urlsplit(url).hostname or ""
+            call_started = time.monotonic()
+            try:
+                with session.request(
+                    method, url, timeout=remaining(), allow_redirects=False, stream=True, **kwargs
+                ) as response:
+                    if not 200 <= response.status_code < 300:
+                        logger.warning(
+                            "VLM HTTP request failed: method=%s host=%s status=%d elapsed=%.2fs",
+                            method,
+                            host,
+                            response.status_code,
+                            time.monotonic() - call_started,
+                        )
+                        raise VLMServiceError(f"VLM service returned HTTP {response.status_code}")
+                    body = bytearray()
+                    for chunk in response.iter_content(chunk_size=65536):
+                        remaining()
+                        if len(body) + len(chunk) > limit:
+                            raise VLMServiceError("VLM response size exceeded")
+                        body.extend(chunk)
+                    logger.info(
+                        "VLM HTTP request: method=%s host=%s status=%d bytes=%d elapsed=%.2fs",
+                        method,
+                        host,
+                        response.status_code,
+                        len(body),
+                        time.monotonic() - call_started,
+                    )
+                    return bytes(body)
+            except VLMServiceError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    "VLM HTTP request failed: method=%s host=%s error=%s elapsed=%.2fs",
+                    method,
+                    host,
+                    type(exc).__name__,
+                    time.monotonic() - call_started,
+                )
+                raise
 
         endpoint = self.endpoint.rstrip("/")
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
@@ -209,16 +248,36 @@ class PaddleJobs:
             job = json.loads(body)["data"]["jobId"]
             if not isinstance(job, str) or not re.fullmatch(r"[\w-]{1,256}", job, re.ASCII):
                 raise VLMServiceError("Invalid VLM job identifier")
+            logger.info("VLM job submitted: job=%s elapsed=%.2fs", job, time.monotonic() - started)
             while True:
                 body = read(session, "GET", f"{endpoint}/{job}", 65536, headers=headers)
                 status = json.loads(body)["data"]
+                logger.info(
+                    "VLM job poll: job=%s state=%s elapsed=%.2fs",
+                    job,
+                    status["state"],
+                    time.monotonic() - started,
+                )
                 if status["state"] == "done":
                     break
                 if status["state"] not in {"pending", "running"}:
                     raise VLMServiceError("VLM job failed")
                 time.sleep(min(self.poll_interval, remaining()))
+            logger.info("VLM job completed: job=%s elapsed=%.2fs", job, time.monotonic() - started)
         result_url = status["resultUrl"]["jsonUrl"]
         self._allow_result(result_url)
+        logger.info(
+            "VLM result download started: job=%s host=%s",
+            job,
+            urlsplit(result_url).hostname or "",
+        )
         with requests.Session() as download:
             download.trust_env = False
-            return _decode_result(read(download, "GET", result_url, _MAX_RESULT))
+            result = read(download, "GET", result_url, _MAX_RESULT)
+        logger.info(
+            "VLM result downloaded: job=%s bytes=%d elapsed=%.2fs",
+            job,
+            len(result),
+            time.monotonic() - started,
+        )
+        return _decode_result(result)
