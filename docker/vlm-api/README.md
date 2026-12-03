@@ -33,10 +33,13 @@ curl --fail-with-body http://127.0.0.1:18080/general/v0/general \
 ```
 
 - `vlm_enrich`：仅识别 PDF/DOCX/PPTX 中安全可见的图片或独立 PNG/JPEG 的可见像素。Word 的复杂图片由当前容器的 `soffice` 离线排版，需安装与源文档匹配的字体；隔离/渲染不可用会保留 `unsafe`，不要求给容器添加特权。`vlm`：整份 PDF/PNG/JPEG 提交到配置的服务。省略策略或使用 `auto` 不启用新识别。
+- 小图过滤只在 `vlm_enrich` 生效：`UNSTRUCTURED_VLM_MIN_IMAGE_WIDTH`、`UNSTRUCTURED_VLM_MIN_IMAGE_HEIGHT` 和 `UNSTRUCTURED_VLM_MIN_IMAGE_PIXELS` 默认都是 `0`。任意一边或像素面积低于阈值时保留原位并记录 `below_image_size_threshold`，不请求 provider、不写缓存。PDF 会在按嵌入图分辨率裁剪渲染前先检查可见尺寸；`vlm` 整份模式不应用这些阈值。
+- `UNSTRUCTURED_VLM_ALLOW_UNVERIFIED` 默认关闭。开启后，混合模式下安全隔离失败的 PDF 图片区域不再保留 `visible_region_unverified`，而是把该区域的**页面可见像素**裁剪后送模型；裁剪可能包含覆盖在图片上的文字、线条、水印或有外观的批注。仅限无旋转、标准裁剪框页面，小图过滤仍然优先；识别结果会带 `verified_region=false` 便于审计。
 - 缓存默认只在一次调用内去重。若要跨文档或重启后命中，在上述 `docker run` 里额外传入 `-e UNSTRUCTURED_VLM_CACHE_DIR=/home/notebook-user/.cache/vlm -v vlm-cache:/home/notebook-user/.cache`。缓存可能包含文档内容，不要在不互信的租户之间共享。
 - 在容器外提供服务时启用 `UNSTRUCTURED_API_KEY`，仅允许可信用户使用付费识别。结果下载跨主机时需部署方显式允许 HTTPS 结果主机；不要盲目信任第三方返回的任意地址。
 - 两种策略不走 API 端的 PDF 并行拆分。fork 的 `partition_via_api` 也禁用客户端拆分及请求重试；直接使用官方生成的 `unstructured-client` 时要显式传 `split_pdf_page=False` 和 `retries=None`，否则在到达本服务之前就可能发生拆分。请勿让外部代理重试识别 POST。
 - 不支持的格式返回 400；VLM 配置错误返回 503；整份识别的服务失败返回 502。局部识别失败由分区器在原位保留 `Image`。有页码和区域坐标时，可以用既有的 `coordinates=true` 请求保留坐标；这不影响识别策略。
+- provider 在 INFO 级别记录每次 VLM 调用的范围、媒体类型、字节数、模型和端点，以及提交、轮询、完成和结果下载耗时。日志不包含 Token、Authorization、图片内容或带凭据的结果 URL；读取缓存成功时不会产生 provider 请求日志。
 
 ### 镜像依赖
 

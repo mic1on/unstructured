@@ -129,6 +129,21 @@ def test_mixed_pdf_sends_only_the_two_visible_images_at_their_positions():
     assert [(req.scope, req.content) for req in provider.requests] == [("document", data)]
 
 
+def test_small_pdf_images_are_filtered_before_rendering():
+    data = _pdf([(_text("Before", 300) + "q 60 0 0 40 12 160 cm /Img Do Q\n", _image())])
+    provider = RecordingProvider()
+    elements = partition_pdf(file=io.BytesIO(data), vlm=VLM(provider, min_image_width=61))
+    skipped = next(element for element in elements if isinstance(element, Image))
+
+    assert provider.requests == []
+    assert skipped.metadata.vlm_status == "unsafe"
+    assert skipped.metadata.vlm_source["skip_reason"] == "below_image_size_threshold"
+    assert any(element.text == "Before" for element in elements)
+
+    partition_pdf(file=io.BytesIO(data), vlm=VLM(provider, min_image_width=30))
+    assert len(provider.requests) == 1
+
+
 @pytest.mark.parametrize("kind", ["vector", "text"])
 def test_overlay_keeps_unsafe_image_local(kind):
     cover = "0 g 20 165 20 15 re f" if kind == "vector" else _text("Private", 175)
@@ -137,6 +152,25 @@ def test_overlay_keeps_unsafe_image_local(kind):
     elements = partition_pdf(file=io.BytesIO(data), vlm=VLM(provider))
     assert provider.requests == []
     assert any(isinstance(el, Image) for el in elements)
+
+
+def test_unverified_region_opt_in_sends_the_visible_crop():
+    data = _pdf([("q 60 0 0 40 12 160 cm /Img Do Q\n" + "0 g 20 165 20 15 re f", _image())])
+    provider = RecordingProvider()
+    strict = partition_pdf(file=io.BytesIO(data), vlm=VLM(provider))
+    assert provider.requests == []
+    assert any(
+        isinstance(element, Image)
+        and element.metadata.vlm_source["skip_reason"] == "visible_region_unverified"
+        for element in strict
+    )
+
+    fallback = partition_pdf(file=io.BytesIO(data), vlm=VLM(provider, allow_unverified=True))
+    assert len(provider.requests) == 1
+    recognized = next(
+        element for element in fallback if element.metadata.vlm_status == "recognized"
+    )
+    assert recognized.metadata.vlm_source["verified_region"] is False
 
 
 def test_clipped_off_pixels_are_never_sent():

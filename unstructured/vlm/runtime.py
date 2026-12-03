@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import math
 import os
 import struct
 from copy import deepcopy
@@ -50,13 +51,65 @@ _CLASSES = {
 class VLM:
     provider: VLMProvider
     cache: VLMCache | None = None
+    min_image_width: int | float = 0
+    min_image_height: int | float = 0
+    min_image_pixels: int | float = 0
+    allow_unverified: bool = False
+
+    def __post_init__(self) -> None:
+        thresholds = {
+            "min_image_width": self.min_image_width,
+            "min_image_height": self.min_image_height,
+            "min_image_pixels": self.min_image_pixels,
+        }
+        for name, value in thresholds.items():
+            if not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+                raise VLMConfigurationError(f"{name} must be a finite non-negative number")
+        if not isinstance(self.allow_unverified, bool):
+            raise VLMConfigurationError("allow_unverified must be a boolean")
+
+    @classmethod
+    def _threshold(cls, name: str) -> int | float:
+        raw = os.getenv(f"UNSTRUCTURED_VLM_{name.upper()}")
+        if raw is None:
+            return 0
+        try:
+            value = float(raw)
+        except ValueError:
+            raise VLMConfigurationError(
+                f"UNSTRUCTURED_VLM_{name.upper()} must be a finite non-negative number"
+            ) from None
+        if not math.isfinite(value) or value < 0:
+            raise VLMConfigurationError(
+                f"UNSTRUCTURED_VLM_{name.upper()} must be a finite non-negative number"
+            )
+        return value
+
+    @classmethod
+    def _flag(cls, name: str) -> bool:
+        raw = os.getenv(f"UNSTRUCTURED_VLM_{name.upper()}")
+        if raw is None:
+            return False
+        value = raw.strip().lower()
+        if value in {"1", "true", "yes", "on"}:
+            return True
+        if value in {"", "0", "false", "no", "off"}:
+            return False
+        raise VLMConfigurationError(f"UNSTRUCTURED_VLM_{name.upper()} must be a boolean")
 
     @classmethod
     def from_env(cls) -> VLM:
         from unstructured.vlm.paddle import PaddleJobs
 
         directory = os.getenv("UNSTRUCTURED_VLM_CACHE_DIR")
-        return cls(PaddleJobs.from_env(), FileCache(directory) if directory else None)
+        return cls(
+            PaddleJobs.from_env(),
+            FileCache(directory) if directory else None,
+            min_image_width=cls._threshold("min_image_width"),
+            min_image_height=cls._threshold("min_image_height"),
+            min_image_pixels=cls._threshold("min_image_pixels"),
+            allow_unverified=cls._flag("allow_unverified"),
+        )
 
 
 def resolve_vlm(
@@ -93,6 +146,10 @@ class VLMRun:
     def identity(self) -> dict:
         return self.vision.provider.identity
 
+    @property
+    def allow_unverified(self) -> bool:
+        return self.vision.allow_unverified
+
     @cached_property
     def fingerprint(self) -> bytes:
         return json.dumps(
@@ -104,11 +161,12 @@ class VLMRun:
             b"\0".join([self.fingerprint, scope.encode(), media_type.encode(), digest])
         ).hexdigest()
 
-    def _get(self, key: str) -> list[VLMBlock] | None:
+    def _get(self, key: str, scope: str) -> list[VLMBlock] | None:
         if key not in self.memo and self.vision.cache is not None:
             blocks = self.vision.cache.get(key)
             if blocks is not None:
                 self.memo[key] = blocks
+                logger.info("VLM cache hit: scope=%s blocks=%d", scope, len(blocks))
         return self.memo.get(key)
 
     def _recognize(self, key: str, request: VLMRequest) -> list[VLMBlock]:
@@ -159,9 +217,23 @@ class VLMRun:
         elements[0].metadata.vlm_source = {**(metadata.vlm_source or {}), "skip_reason": reason}
         return elements
 
+    def below_image_size_threshold(self, width: int | float, height: int | float) -> bool:
+        vision = self.vision
+        return (
+            width < vision.min_image_width
+            or height < vision.min_image_height
+            or width * height < vision.min_image_pixels
+        )
+
+    def below_visible_size_threshold(self, width: int | float, height: int | float) -> bool:
+        vision = self.vision
+        return width < vision.min_image_width or height < vision.min_image_height
+
     def image(self, image: Bitmap, metadata: ElementMetadata) -> list[Element]:
         from PIL import Image as PILImage
 
+        if self.below_image_size_threshold(image.width, image.height):
+            return self.skipped(metadata, "below_image_size_threshold")
         rgba = image.convert("RGBA")
         visible = PILImage.new("RGB", rgba.size, "white")
         visible.paste(rgba, mask=rgba.getchannel("A"))
@@ -171,7 +243,7 @@ class VLMRun:
         if key in self.failed_images:
             return self._placeholder(metadata, "failed")
         try:
-            blocks = self._get(key)
+            blocks = self._get(key, "image")
             if blocks is None:
                 buffer = io.BytesIO()
                 visible.save(buffer, format="PNG")
@@ -193,7 +265,7 @@ class VLMRun:
         include_page_breaks: bool = False,
     ) -> list[Element]:
         key = self._key("document", media_type, hashlib.sha256(data).digest())
-        blocks = self._get(key)
+        blocks = self._get(key, "document")
         if blocks is None:
             blocks = self._recognize(key, VLMRequest("document", media_type, data))
         elements: list[Element] = []

@@ -1,4 +1,4 @@
-"""Isolated PDFium renderer: emit only a verified image's final visible page pixels."""
+"""Isolated PDFium renderer: emit a verified image or a visible page-region crop."""
 
 from __future__ import annotations
 
@@ -44,7 +44,9 @@ def _covered_by_annotation(page: pdfium.PdfPage, box: Box) -> bool:
     return False
 
 
-def _visible_regions(page: pdfium.PdfPage, box: Box, scan: bool) -> list[tuple[float, Box]]:
+def _visible_regions(
+    page: pdfium.PdfPage, box: Box, scan: bool, *, strict: bool
+) -> list[tuple[float, Box]]:
     candidates = []
     for obj in page.get_objects(max_depth=1):
         bounds = obj.get_bounds()
@@ -57,17 +59,21 @@ def _visible_regions(page: pdfium.PdfPage, box: Box, scan: bool) -> list[tuple[f
             and raw.FPDFTextObj_GetTextRenderMode(obj) == raw.FPDF_TEXTRENDERMODE_INVISIBLE
         ):
             continue
-        if obj.type != raw.FPDF_PAGEOBJ_IMAGE or (not scan and not _matches(box, bounds)):
+        if obj.type != raw.FPDF_PAGEOBJ_IMAGE:
+            if strict:
+                return []
+            continue
+        if strict and not scan and not _matches(box, bounds):
             return []
         matrix = obj.get_matrix()
         if matrix.b or matrix.c or matrix.a == 0 or matrix.d == 0:
             return []
-        if not scan and (matrix.a < 0 or matrix.d < 0):
+        if strict and not scan and (matrix.a < 0 or matrix.d < 0):
             return []
         active = raw.FPDF_BOOL()
         if not raw.FPDFPageObj_GetIsActive(obj, byref(active)) or not active.value:
             return []
-        if not scan:
+        if strict and not scan:
             clip = raw.FPDFPageObj_GetClipPath(obj)
             if (
                 (clip and raw.FPDFClipPath_CountPaths(clip) > 0)
@@ -77,31 +83,44 @@ def _visible_regions(page: pdfium.PdfPage, box: Box, scan: bool) -> list[tuple[f
                 return []
         width, height = obj.get_px_size()
         span_x, span_y = bounds[2] - bounds[0], bounds[3] - bounds[1]
-        if min(width, height, span_x, span_y) <= 0 or (not scan and width * height > MAX_PIXELS):
+        if min(width, height, span_x, span_y) <= 0 or (
+            strict and not scan and width * height > MAX_PIXELS
+        ):
             return []
         candidates.append((min(width / span_x, height / span_y), bounds))
-    return candidates if scan or len(candidates) == 1 else []
+    if scan:
+        return candidates
+    if strict:
+        return candidates if len(candidates) == 1 else []
+    return candidates
 
 
 def render(
-    data: bytes, index: int, box: Box, size: tuple[float, float], password: str | None, scan: bool
+    data: bytes,
+    index: int,
+    box: Box,
+    size: tuple[float, float],
+    password: str | None,
+    scan: bool,
+    fallback: bool = False,
 ) -> bytes | None:
     with pdfium.PdfDocument(data, password=password) as document, closing(document[index]) as page:
         if scan:
             box = page.get_bbox()
         elif page.get_rotation() or not _matches(page.get_bbox(), (0, 0, *size)):
             return None
-        if _covered_by_annotation(page, box):
+        if not fallback and _covered_by_annotation(page, box):
             return None
-        images = _visible_regions(page, box, scan)
-        if not images:
+        images = _visible_regions(page, box, scan, strict=not fallback)
+        if not images and not fallback:
             return None
         if scan and coverage([bounds for _, bounds in images], box) < 0.9:
             return None
         left, bottom, right, top = box
         width, height = right - left, top - bottom
+        densities = [density for density, _ in images]
         scale = min(
-            max(density for density, _ in images),
+            max(densities) if densities else 4.0,
             math.sqrt(MAX_PIXELS / (width * height)),
             8.0,
         )
@@ -117,8 +136,8 @@ def render(
 
 
 def main() -> None:
-    index, box, size, password, scan = json.loads(sys.stdin.buffer.readline())
-    pixels = render(sys.stdin.buffer.read(), index, box, size, password, scan)
+    index, box, size, password, scan, fallback = json.loads(sys.stdin.buffer.readline())
+    pixels = render(sys.stdin.buffer.read(), index, box, size, password, scan, fallback)
     if pixels:
         sys.stdout.buffer.write(pixels)
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from io import BytesIO
 
 import pytest
@@ -67,6 +68,19 @@ def test_no_persistent_cache_unless_supplied_and_empty_success_is_cached():
     assert Bitmap.open(BytesIO(provider.requests[0].content)).getpixel((0, 0)) == (255, 255, 255)
 
 
+def test_persistent_cache_hit_is_logged(tmp_path, caplog):
+    provider = Recorder()
+    pixels = Bitmap.new("RGB", (3, 3), "red")
+    cache = FileCache(tmp_path)
+    resolve_vlm("auto", VLM(provider, cache))[1].image(pixels, ElementMetadata())
+    caplog.set_level(logging.INFO, logger="unstructured")
+    resolve_vlm("auto", VLM(provider, cache))[1].image(pixels, ElementMetadata())
+    assert "VLM cache hit: scope=image blocks=1" in "\n".join(
+        record.getMessage() for record in caplog.records
+    )
+    assert len(provider.requests) == 1
+
+
 def test_document_cache_is_separate_and_restores_page_offsets(tmp_path):
     provider = Recorder([VLMBlock(text="cover", page=1), VLMBlock(text="body", page=2)])
     vision = VLM(provider, FileCache(tmp_path))
@@ -90,6 +104,65 @@ def test_document_cache_is_separate_and_restores_page_offsets(tmp_path):
     assert [request.scope for request in provider.requests] == ["document"]
     run.document(b"different", "application/pdf", ElementMetadata())
     assert len(provider.requests) == 2
+
+
+def test_size_thresholds_filter_mixed_images_but_not_whole_files():
+    provider = Recorder()
+    vision = VLM(
+        provider,
+        min_image_width=128,
+        min_image_height=64,
+        min_image_pixels=10_000,
+    )
+    _, run = resolve_vlm("vlm_enrich", vision)
+    narrow = run.image(Bitmap.new("RGB", (127, 200)), ElementMetadata(page_number=1))
+    low_area = run.image(Bitmap.new("RGB", (128, 64)), ElementMetadata(page_number=2))
+
+    assert not provider.requests
+    for element, page in zip(narrow + low_area, (1, 2), strict=True):
+        assert isinstance(element, Image)
+        assert element.metadata.vlm_status == "unsafe"
+        assert element.metadata.page_number == page
+        assert element.metadata.vlm_source["skip_reason"] == "below_image_size_threshold"
+
+    result = run.document(b"small-fixture", "application/pdf", ElementMetadata())
+    assert [element.text for element in result] == ["readable"]
+    assert [(request.scope, request.content) for request in provider.requests] == [
+        ("document", b"small-fixture")
+    ]
+
+
+def test_default_vlm_keeps_small_images_and_validates_environment(monkeypatch):
+    provider = Recorder()
+    resolve_vlm("vlm_enrich", VLM(provider))[1].image(Bitmap.new("RGB", (2, 2)), ElementMetadata())
+    assert len(provider.requests) == 1
+
+    monkeypatch.setenv("UNSTRUCTURED_VLM_ENDPOINT", "https://example.invalid/jobs")
+    monkeypatch.setenv("UNSTRUCTURED_VLM_MIN_IMAGE_WIDTH", "128")
+    monkeypatch.setenv("UNSTRUCTURED_VLM_MIN_IMAGE_HEIGHT", "64")
+    monkeypatch.setenv("UNSTRUCTURED_VLM_MIN_IMAGE_PIXELS", "10000")
+    configured = VLM.from_env()
+    assert (
+        configured.min_image_width,
+        configured.min_image_height,
+        configured.min_image_pixels,
+    ) == (128, 64, 10000)
+    assert configured.allow_unverified is False
+    monkeypatch.setenv("UNSTRUCTURED_VLM_ALLOW_UNVERIFIED", "true")
+    assert VLM.from_env().allow_unverified is True
+    monkeypatch.setenv("UNSTRUCTURED_VLM_ALLOW_UNVERIFIED", "maybe")
+    with pytest.raises(VLMConfigurationError):
+        VLM.from_env()
+    with pytest.raises(VLMConfigurationError):
+        VLM(Recorder(), allow_unverified="yes")
+    for name, value in (
+        ("WIDTH", "-1"),
+        ("HEIGHT", "nan"),
+        ("PIXELS", "abc"),
+    ):
+        monkeypatch.setenv(f"UNSTRUCTURED_VLM_MIN_IMAGE_{name}", value)
+        with pytest.raises(VLMConfigurationError):
+            VLM.from_env()
 
 
 def test_failures_remain_at_image_position_and_are_not_cached(tmp_path):

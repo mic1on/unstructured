@@ -78,8 +78,11 @@ def _render_region(
     password: str | None,
     *,
     scan: bool,
+    fallback: bool = False,
 ) -> Bitmap.Image | None:
-    request = json.dumps([number, box, page_size, password, scan]).encode() + b"\n"
+    request = json.dumps(
+        [number, box, page_size, password, scan, fallback]
+    ).encode() + b"\n"
     with suppress(ValueError, OSError, subprocess.SubprocessError):
         result = subprocess.run(
             [sys.executable, "-m", "unstructured.partition.pdf_image.vlm_render"],
@@ -241,20 +244,40 @@ def partition_visual(
                     result.append(element)
                     continue
                 bitmap = scan_bitmap
-                if (
-                    bitmap is None
-                    and simple_page
-                    and all(math.isfinite(value) for value in region.box)
-                    and _contains((0, 0, *dimensions), region.box)
-                ):
-                    bitmap = _render_region(
-                        data, index, region.box, dimensions, password, scan=False
-                    )
-                if bitmap is None:
-                    blocks = run.skipped(element.metadata)
-                else:
-                    with bitmap:
-                        blocks = run.image(bitmap, element.metadata)
+                skipped_by_size = False
+                if bitmap is None and all(math.isfinite(value) for value in region.box):
+                    left, bottom, right, top = region.box
+                    if run.below_visible_size_threshold(right - left, top - bottom):
+                        blocks = run.skipped(element.metadata, "below_image_size_threshold")
+                        skipped_by_size = True
+                    elif (
+                        simple_page
+                        and _contains((0, 0, *dimensions), region.box)
+                    ):
+                        bitmap = _render_region(
+                            data, index, region.box, dimensions, password, scan=False
+                        )
+                        if bitmap is None and run.allow_unverified:
+                            bitmap = _render_region(
+                                data,
+                                index,
+                                region.box,
+                                dimensions,
+                                password,
+                                scan=False,
+                                fallback=True,
+                            )
+                            if bitmap is not None:
+                                element.metadata.vlm_source = {
+                                    **(element.metadata.vlm_source or {}),
+                                    "verified_region": False,
+                                }
+                if not skipped_by_size:
+                    if bitmap is None:
+                        blocks = run.skipped(element.metadata)
+                    else:
+                        with bitmap:
+                            blocks = run.image(bitmap, element.metadata)
                 result.extend(blocks)
                 if not any(block.text.strip() for block in blocks):
                     result.extend(region.fallback)
