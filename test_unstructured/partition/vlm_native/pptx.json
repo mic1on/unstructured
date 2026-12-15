@@ -1,0 +1,79 @@
+[
+  {
+    "element_id": "f9ddc162e6601f455eb51e2cb63126ae",
+    "metadata": {
+      "category_depth": 0,
+      "filename": "sample.pptx",
+      "filetype": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 7
+    },
+    "text": "First",
+    "type": "Title"
+  },
+  {
+    "element_id": "27530d8ada3a5a1694a38e294d4c6d6a",
+    "metadata": {
+      "filename": "sample.pptx",
+      "filetype": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 7,
+      "parent_id": "f9ddc162e6601f455eb51e2cb63126ae",
+      "text_as_html": "<table><tr><td>First row</td></tr></table>"
+    },
+    "text": "First row",
+    "type": "Table"
+  },
+  {
+    "element_id": "3bdc1e8bd5883807119eda78d4b920b1",
+    "metadata": {
+      "filename": "sample.pptx",
+      "filetype": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 7,
+      "parent_id": "f9ddc162e6601f455eb51e2cb63126ae"
+    },
+    "text": "",
+    "type": "PageBreak"
+  },
+  {
+    "element_id": "c634daaa554abd040b12bfb03934365b",
+    "metadata": {
+      "category_depth": 0,
+      "filename": "sample.pptx",
+      "filetype": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 9
+    },
+    "text": "Last",
+    "type": "Title"
+  },
+  {
+    "element_id": "52d3741020cc5fe94b17f04d65b5bd13",
+    "metadata": {
+      "filename": "sample.pptx",
+      "filetype": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 9,
+      "parent_id": "c634daaa554abd040b12bfb03934365b",
+      "text_as_html": "<table><tr><td>Last row</td></tr></table>"
+    },
+    "text": "Last row",
+    "type": "Table"
+  }
+]

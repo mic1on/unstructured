@@ -34,9 +34,10 @@ from unstructured.partition.pdf_image.pdfminer_utils import (
 )
 from unstructured.partition.pdf_image.vlm_geometry import Box
 from unstructured.partition.utils.config import env_config
-from unstructured.partition.utils.constants import SORT_MODE_BASIC
+from unstructured.partition.utils.constants import SORT_MODE_BASIC, PartitionStrategy
 from unstructured.partition.utils.sorting import sort_page_elements
-from unstructured.vlm.runtime import VLMRun
+from unstructured.telemetry import set_partition_strategy_used
+from unstructured.vlm.runtime import VLM, VLMRun, resolve_vlm
 
 
 def _descendants(node: LTItem) -> Iterable[LTItem]:
@@ -100,6 +101,44 @@ class _Region:
     box: Box
     placeholder: Image
     fallback: list[Element] = field(default_factory=list)
+
+
+def partition_with_vlm(
+    filename: str | None,
+    file: bytes | IO[bytes] | None,
+    *,
+    vlm: VLM | VLMRun | None,
+    is_image: bool,
+    strategy: str,
+    last_modified: str | None,
+    pdfminer_config: PDFMinerConfig,
+    languages: list[str] | None,
+    starting_page_number: int,
+    include_page_breaks: bool,
+    password: str | None,
+) -> list[Element]:
+    """Resolve the document run once, before reading any PDF or image bytes."""
+    resolved, run = resolve_vlm(
+        strategy,
+        vlm,
+        default_strategy=PartitionStrategy.HI_RES if is_image else PartitionStrategy.AUTO,
+    )
+    assert run is not None
+    assert resolved is not None
+    set_partition_strategy_used(resolved)
+    return partition_visual(
+        filename,
+        file,
+        is_image=is_image,
+        strategy=resolved,
+        run=run,
+        metadata=ElementMetadata(filename=filename or None, last_modified=last_modified),
+        pdfminer_config=pdfminer_config,
+        languages=languages,
+        starting_page_number=starting_page_number,
+        include_page_breaks=include_page_breaks,
+        password=password,
+    )
 
 
 def partition_visual(

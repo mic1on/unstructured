@@ -54,7 +54,6 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
-from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -69,8 +68,7 @@ from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 if TYPE_CHECKING:
-    from unstructured.vlm import VLM
-    from unstructured.vlm.runtime import VLMRun
+    from unstructured.vlm.runtime import VLM, VLMRun
 
 _EMPTY_ELEMENTS = (
     "r hyperlink sdt sdtContent smartTag ins del t delText bookmarkStart bookmarkEnd proofErr"
@@ -202,12 +200,10 @@ def partition_docx(
         in body paragraphs and table cells, without sending native text or the Word file.
     """
     vlm_run = None
-    if strategy == PartitionStrategy.VLM:
-        raise UnsupportedFileFormatError("The vlm strategy supports PDF, PNG and JPEG only.")
-    if vlm is not None or strategy == PartitionStrategy.VLM_ENRICH:
-        from unstructured.vlm.runtime import resolve_vlm
+    if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+        from unstructured.vlm.runtime import resolve_office
 
-        strategy, vlm_run = resolve_vlm(strategy or "auto", vlm)
+        strategy, vlm_run = resolve_office(strategy or "auto", vlm)
     opts = DocxPartitionerOptions.load(
         file=file,
         file_path=filename,
@@ -268,22 +264,9 @@ class DocxPartitionerOptions:
 
     @cached_property
     def visual_source(self) -> bytes:
-        """Keep native extraction and lazy rendering on the exact same input snapshot."""
-        limit = 32 * 1024**2
-        source = self._docx_file
-        if isinstance(source, (str, os.PathLike)):
-            with open(source, "rb") as stream:
-                data = stream.read(limit + 1)
-        else:
-            position = source.tell()
-            try:
-                source.seek(0)
-                data = source.read(limit + 1)
-            finally:
-                source.seek(position)
-        if len(data) > limit:
-            raise ValueError("DOCX image enrichment supports files up to 32 MiB")
-        return data
+        from unstructured.partition.vlm_word import visual_source
+
+        return visual_source(self._docx_file)
 
     @cached_property
     def document(self) -> Document:
@@ -437,8 +420,11 @@ class _DocxPartitioner:
 
     def __init__(self, opts: DocxPartitionerOptions) -> None:
         self._opts = opts
-        self._paragraph_number = 0
-        self._table_number = 0
+        self._pictures = None
+        if opts.vlm_run is not None:
+            from unstructured.partition.vlm_word import WordPictures
+
+            self._pictures = WordPictures(opts, opts.vlm_run)
         # -- layout-grid cells left for `text_as_html` across all tables of this document --
         self._table_grid_cells_remaining = env_config.DOCX_TABLE_MAX_CELLS
         # -- paragraph-style name by style-id, see `._style_name()` --
@@ -895,61 +881,6 @@ class _DocxPartitioner:
         """Auto-numbering label renderer, holding list counters for this partitioning run."""
         return _ListLabels(self._document)
 
-    @cached_property
-    def _picture_limits(self) -> tuple[int, int] | None:
-        from unstructured.partition.vlm_word import layout_limits
-
-        return layout_limits(self._document)
-
-    @cached_property
-    def _rendered_pictures(self):
-        from unstructured.partition.vlm_word_render import RenderedWordPictures
-
-        return RenderedWordPictures(self._opts.visual_source)
-
-    def _vlm_picture(
-        self, drawing: Any, paragraph: Paragraph, source: dict[str, Any]
-    ) -> Iterator[Element]:
-        from unstructured.partition.vlm_office import recognize_picture
-        from unstructured.partition.vlm_word import inline_picture
-        from unstructured.partition.vlm_word_render import picture_id
-
-        run = self._opts.vlm_run
-        assert run is not None
-        metadata = ElementMetadata(
-            filename=self._opts.metadata_file_path,
-            last_modified=self._opts.last_modified,
-            page_number=self._opts.metadata_page_number,
-        )
-        metadata.vlm_source = source
-        picture = inline_picture(drawing, paragraph, self._picture_limits)
-        if picture is not None:
-            blocks = recognize_picture(run, picture, paragraph.part, metadata)
-            if not any(block.metadata.vlm_status == "unsafe" for block in blocks):
-                yield from blocks
-                return
-        identifier = picture_id(drawing)
-        if (
-            not identifier
-            or paragraph._p.xpath(
-                ".//w:vanish | .//w:specVanish | .//w:webHidden"
-                " | ancestor::w:del | ancestor::w:moveFrom"
-            )
-            or any(node.get("hidden") not in (None, "0", "false") for node in drawing.iter())
-        ):
-            yield from run.skipped(metadata, "hidden_or_unsupported_drawing")
-            return
-        rendered = self._rendered_pictures
-        if identifier not in rendered.images:
-            yield from run.skipped(metadata, rendered.reasons.get(identifier, rendered.reason))
-            return
-        from PIL import Image as Bitmap
-
-        png, page = rendered.images[identifier]
-        metadata.vlm_source = {**source, "rendered_page": page}
-        with Bitmap.open(BytesIO(png)) as visible:
-            yield from run.image(visible, metadata)
-
     def _iter_paragraph_elements(self, paragraph: Paragraph) -> Iterator[Element]:
         """Generate zero-or-more document elements for `paragraph`.
 
@@ -992,30 +923,16 @@ class _DocxPartitioner:
             if following_paragraph_fragment:
                 yield from iter_paragraph_items(following_paragraph_fragment)
 
-        if self._opts.vlm_run is not None:
-            self._paragraph_number += 1
-        image_number = 0
+        if self._pictures is not None:
+            self._pictures.start_paragraph(paragraph)
         label = self._list_labels.label(paragraph)
         # -- the text boxes anchored before the first rendered page-break, then those anchored
         # -- between it and the next one, and so on --
         text_boxes_by_page = iter(_text_boxes_by_page(paragraph._p))
         for item in iter_paragraph_items(paragraph):
             if isinstance(item, Paragraph):
-                if self._opts.vlm_run is not None:
-                    from unstructured.partition.vlm_word import paragraph_parts
-
-                    for piece in paragraph_parts(item):
-                        if isinstance(piece, Paragraph):
-                            yield from self._classify_paragraph_to_element(piece, label)
-                            if _paragraph_text(piece).strip():
-                                label = ""
-                        else:
-                            image_number += 1
-                            yield from self._vlm_picture(
-                                piece,
-                                paragraph,
-                                {"paragraph": self._paragraph_number, "image": image_number},
-                            )
+                if self._pictures is not None:
+                    label = yield from self._pictures.fragment(item, label, self)
                     continue
                 yield from self._classify_paragraph_to_element(item, label)
                 yield from self._iter_paragraph_images(item)
@@ -1207,12 +1124,8 @@ class _DocxPartitioner:
             ),
         )
 
-        if self._opts.vlm_run is not None:
-            from unstructured.partition.vlm_word import table_pictures
-
-            self._table_number += 1
-            for paragraph, drawing, source in table_pictures(table, self._table_number):
-                yield from self._vlm_picture(drawing, paragraph, source)
+        if self._pictures is not None:
+            yield from self._pictures.table(table)
 
     def _advance_table_numbering(self, table: DocxTable, list_labels: _ListLabels) -> None:
         """Advance `list_labels` for each numbered paragraph in `table`, in document order.

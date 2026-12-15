@@ -60,6 +60,13 @@ from unstructured.partition.common.common import (
 )
 from unstructured.partition.common.lang import check_language_args, prepare_languages_for_tesseract
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
+from unstructured.partition.pdf_image.pdfminer_processing import (
+    check_annotations_within_element,
+    get_uris,
+    get_widget_text_from_annots,
+    get_words_from_obj,
+    map_bbox_and_index,
+)
 from unstructured.partition.pdf_image.pdfminer_utils import (
     PDFMinerConfig,
     get_text_with_deduplication,
@@ -333,26 +340,15 @@ def partition_pdf_or_image(
     )
 
     if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
-        from unstructured.partition.vlm_pdf import partition_visual
-        from unstructured.vlm.runtime import resolve_vlm
+        from unstructured.partition.vlm_pdf import partition_with_vlm
 
-        resolved, run = resolve_vlm(
-            strategy,
-            vlm,
-            default_strategy=PartitionStrategy.HI_RES if is_image else PartitionStrategy.AUTO,
-        )
-        assert run is not None
-        assert resolved is not None
-        set_partition_strategy_used(resolved)
-        return partition_visual(
+        return partition_with_vlm(
             filename,
             file,
+            vlm=vlm,
             is_image=is_image,
-            strategy=resolved,
-            run=run,
-            metadata=ElementMetadata(
-                filename=filename or None, last_modified=metadata_last_modified or last_modified
-            ),
+            strategy=strategy,
+            last_modified=metadata_last_modified or last_modified,
             pdfminer_config=pdfminer_config,
             languages=languages,
             starting_page_number=starting_page_number,
@@ -668,14 +664,6 @@ def _has_text_element(elements: list[Element]) -> bool:
     return any(isinstance(el, Text) and el.text.strip() for el in elements)
 
 
-def check_annotations_within_element(*args, **kwargs):
-    from unstructured.partition.pdf_image.pdfminer_processing import (
-        check_annotations_within_element as check,
-    )
-
-    return check(*args, **kwargs)
-
-
 def _pdfminer_page_elements(
     page: PDFPage,
     page_layout: LTPage,
@@ -696,13 +684,6 @@ def _pdfminer_page_elements(
         height=height,
     )
     if page.annots:
-        from unstructured.partition.pdf_image.pdfminer_processing import (
-            get_uris,
-            get_widget_text_from_annots,
-            get_words_from_obj,
-            map_bbox_and_index,
-        )
-
         annotation_list = get_uris(page.annots, height, coordinate_system, page_number)
 
     for obj in page_layout:

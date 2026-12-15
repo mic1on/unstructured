@@ -190,24 +190,11 @@ def partition(
         )
 
     set_partition_document_type(file_type)
-    run = None
+    partitioner_loader = None
     if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
-        from unstructured.vlm.runtime import resolve_vlm
+        from unstructured.partition.vlm_auto import visual_partitioner
 
-        if strategy == PartitionStrategy.VLM:
-            if file_type not in (FileType.PDF, FileType.PNG, FileType.JPG):
-                raise UnsupportedFileFormatError("vlm supports PDF, PNG and JPEG only.")
-        elif file_type not in (
-            FileType.PDF,
-            FileType.DOCX,
-            FileType.PPTX,
-            FileType.PNG,
-            FileType.JPG,
-        ):
-            raise UnsupportedFileFormatError("vlm_enrich supports PDF, DOCX, PPTX, PNG and JPEG.")
-        resolved, run = resolve_vlm(strategy, vlm)
-        assert resolved is not None
-        strategy = resolved
+        strategy, partitioner_loader = visual_partitioner(file_type, strategy, vlm)
 
     # `None` is the documented default; resolve it here rather than in the signature so that a
     # mutable list is not shared between calls (issue #3063).
@@ -232,7 +219,8 @@ def partition(
         )
     )
 
-    partitioner_loader = _PartitionerLoader()
+    if partitioner_loader is None:
+        partitioner_loader = _PartitionerLoader()
 
     # -- extracting this post-processing to allow multiple exit-points from function --
     def augment_metadata(elements: list[Element]) -> list[Element]:
@@ -258,12 +246,7 @@ def partition(
     # -- handle PDF/Image partitioning separately because they have a lot of special-case
     # -- parameters. We'll come back to this after sorting out the other file types.
     if file_type == FileType.PDF:
-        if run is not None:
-            from unstructured.partition.pdf import partition_pdf
-
-            kwargs["vlm"] = run
-        else:
-            partition_pdf = partitioner_loader.get(file_type)
+        partition_pdf = partitioner_loader.get(file_type)
         elements = partition_pdf(
             filename=filename,
             file=file,
@@ -284,12 +267,7 @@ def partition(
         return augment_metadata(elements)
 
     if file_type.partitioner_shortname and file_type.partitioner_shortname == "image":
-        if run is not None:
-            from unstructured.partition.image import partition_image
-
-            kwargs["vlm"] = run
-        else:
-            partition_image = partitioner_loader.get(file_type)
+        partition_image = partitioner_loader.get(file_type)
         elements = partition_image(
             filename=filename,
             file=file,
@@ -329,8 +307,6 @@ def partition(
     # ============================================================================================
 
     partitioning_kwargs = copy.deepcopy(kwargs)
-    if run is not None:
-        partitioning_kwargs["vlm"] = run
     partitioning_kwargs["detect_language_per_element"] = detect_language_per_element
     partitioning_kwargs["language_fallback"] = language_fallback
     partitioning_kwargs["encoding"] = encoding

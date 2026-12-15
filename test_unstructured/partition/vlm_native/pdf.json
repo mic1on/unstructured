@@ -1,0 +1,109 @@
+[
+  {
+    "element_id": "59c871de203187c3e57104396de2d770",
+    "metadata": {
+      "coordinates": {
+        "layout_height": 320.0,
+        "layout_width": 240.0,
+        "points": [
+          [
+            12.0,
+            110.48400000000001
+          ],
+          [
+            12.0,
+            122.48400000000001
+          ],
+          [
+            128.892,
+            122.48400000000001
+          ],
+          [
+            128.892,
+            110.48400000000001
+          ]
+        ],
+        "system": "PixelSpace"
+      },
+      "filename": "sample.pdf",
+      "filetype": "application/pdf",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "links": [
+        {
+          "start_index": 0,
+          "text": "contact @ example . org",
+          "url": "https://example.invalid/"
+        }
+      ],
+      "page_number": 7
+    },
+    "text": "contact@example.org",
+    "type": "EmailAddress"
+  },
+  {
+    "element_id": "32155a5cacec78b1b2a73f480d79753f",
+    "metadata": {
+      "filename": "sample.pdf",
+      "filetype": "application/pdf",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05"
+    },
+    "text": "",
+    "type": "PageBreak"
+  },
+  {
+    "element_id": "abdf25854e022e04e165393915f77ecf",
+    "metadata": {
+      "coordinates": {
+        "layout_height": 320.0,
+        "layout_width": 240.0,
+        "points": [
+          [
+            12.0,
+            130.484
+          ],
+          [
+            12.0,
+            142.484
+          ],
+          [
+            130.224,
+            142.484
+          ],
+          [
+            130.224,
+            130.484
+          ]
+        ],
+        "system": "PixelSpace"
+      },
+      "filename": "sample.pdf",
+      "filetype": "application/pdf",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 8
+    },
+    "text": "support@example.org",
+    "type": "EmailAddress"
+  },
+  {
+    "element_id": "4385fabb5ca983e888600e61675e61e6",
+    "metadata": {
+      "filename": "sample.pdf",
+      "filetype": "application/pdf",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05"
+    },
+    "text": "",
+    "type": "PageBreak"
+  }
+]

@@ -9,7 +9,7 @@ import struct
 from copy import deepcopy
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Callable
 
 from unstructured.documents.elements import (
     Element,
@@ -22,7 +22,9 @@ from unstructured.documents.elements import (
     Text,
     Title,
 )
+from unstructured.file_utils.model import FileType
 from unstructured.logger import logger
+from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.vlm.cache import FileCache
 from unstructured.vlm.types import (
@@ -112,9 +114,58 @@ class VLM:
         )
 
 
+def vlm_request_policy(
+    strategy: str, request_kwargs: dict[str, Any], *, batch: bool
+) -> tuple[Callable[..., None], dict[str, bool]]:
+    """Validate visual options and select the single SDK or batch HTTP transport policy."""
+    for option in ("split_pdf_page_range", "vlm_model_provider", "vlm_model"):
+        if request_kwargs.get(option) is not None:
+            raise ValueError(f"{option} is not supported by the self-hosted VLM strategies")
+    request_kwargs["strategy"] = strategy
+    if batch:
+        return _no_retries, {"allow_redirects": False}
+    request_kwargs["split_pdf_page"] = False
+    return _no_retries, {}
+
+
+def _no_retries(**options: Any) -> None:
+    """Do not build a retry configuration for a paid request."""
+    return None
+
+
+def resolve_office(
+    strategy: str | None,
+    vlm: VLM | VLMRun | None,
+    *,
+    default_strategy: str = PartitionStrategy.AUTO,
+) -> tuple[str, VLMRun]:
+    if strategy == PartitionStrategy.VLM:
+        raise UnsupportedFileFormatError("The vlm strategy supports PDF, PNG and JPEG only.")
+    resolved, run = resolve_vlm(strategy, vlm, default_strategy=default_strategy)
+    assert resolved is not None
+    assert run is not None
+    return resolved, run
+
+
 def resolve_vlm(
-    strategy: str | None, vlm: VLM | VLMRun | None, *, default_strategy: str | None = "auto"
+    strategy: str | None,
+    vlm: VLM | VLMRun | None,
+    *,
+    default_strategy: str | None = "auto",
+    file_type: FileType | None = None,
 ) -> tuple[str | None, VLMRun | None]:
+    if file_type is not None:
+        if strategy == PartitionStrategy.VLM:
+            if file_type not in (FileType.PDF, FileType.PNG, FileType.JPG):
+                raise UnsupportedFileFormatError("vlm supports PDF, PNG and JPEG only.")
+        elif file_type not in (
+            FileType.PDF,
+            FileType.DOCX,
+            FileType.PPTX,
+            FileType.PNG,
+            FileType.JPG,
+        ):
+            raise UnsupportedFileFormatError("vlm_enrich supports PDF, DOCX, PPTX, PNG and JPEG.")
     if vlm is not None and strategy in (None, default_strategy, PartitionStrategy.AUTO):
         strategy = PartitionStrategy.VLM_ENRICH
     if strategy not in (PartitionStrategy.VLM_ENRICH, PartitionStrategy.VLM):

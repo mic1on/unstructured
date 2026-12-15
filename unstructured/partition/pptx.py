@@ -24,9 +24,7 @@ from pptx.text.text import _Paragraph  # pyright: ignore [reportPrivateUsage]
 
 from unstructured.chunking import add_chunking_strategy
 from unstructured.common.html_table import HtmlTable, htmlify_matrix_of_spanned_cell_texts
-from unstructured.documents.coordinates import PixelSpace
 from unstructured.documents.elements import (
-    CoordinatesMetadata,
     Element,
     ElementMetadata,
     EmailAddress,
@@ -38,7 +36,6 @@ from unstructured.documents.elements import (
     Title,
 )
 from unstructured.file_utils.model import FileType
-from unstructured.partition.common import UnsupportedFileFormatError
 from unstructured.partition.common.common import rewind_if_spooled
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
@@ -51,8 +48,7 @@ from unstructured.telemetry import partition_runtime_telemetry
 from unstructured.utils import is_temp_file_path
 
 if TYPE_CHECKING:
-    from unstructured.vlm import VLM
-    from unstructured.vlm.runtime import VLMRun
+    from unstructured.vlm.runtime import VLM, VLMRun
 
 DETECTION_ORIGIN = "pptx"
 
@@ -186,12 +182,10 @@ def partition_pptx(
         slide order without sending native text, tables, or the presentation file.
     """
     vlm_run = None
-    if strategy == PartitionStrategy.VLM:
-        raise UnsupportedFileFormatError("The vlm strategy supports PDF, PNG and JPEG only.")
-    if vlm is not None or strategy == PartitionStrategy.VLM_ENRICH:
-        from unstructured.vlm.runtime import resolve_vlm
+    if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+        from unstructured.vlm.runtime import resolve_office
 
-        strategy, vlm_run = resolve_vlm(strategy, vlm, default_strategy=PartitionStrategy.FAST)
+        strategy, vlm_run = resolve_office(strategy, vlm, default_strategy=PartitionStrategy.FAST)
     opts = PptxPartitionerOptions(
         file=file,
         file_path=filename,
@@ -217,6 +211,10 @@ class _PptxPartitioner:
     @classmethod
     def iter_presentation_elements(cls, opts: PptxPartitionerOptions) -> Iterator[Element]:
         """Partition MS Word documents (.docx format) into its document elements."""
+        if opts.vlm_run is not None:
+            from unstructured.partition.vlm_slides import VisualSlides
+
+            return VisualSlides(opts)._iter_presentation_elements()
         return cls(opts)._iter_presentation_elements()
 
     def _iter_presentation_elements(self) -> Iterator[Element]:
@@ -246,17 +244,6 @@ class _PptxPartitioner:
             yield from self._iter_maybe_slide_notes(slide)
 
             title_shape, shapes = self._order_shapes(slide)
-
-            self._slide_pictures = None
-            if self._opts.vlm_run is not None:
-                from unstructured.partition.vlm_slides import SlidePictures
-
-                self._slide_pictures = SlidePictures(
-                    slide,
-                    self._presentation.slide_width,
-                    self._presentation.slide_height,
-                    self._shape_slide_box,
-                )
 
             for shape in shapes:
                 if shape.has_table:
@@ -310,28 +297,6 @@ class _PptxPartitioner:
 
     def _iter_picture_elements(self, picture: Picture) -> Iterator[Element]:
         """Generate elements derived from the image in `picture`."""
-        if self._opts.vlm_run is not None:
-            from unstructured.partition.vlm_office import recognize_picture
-
-            layout = self._slide_pictures
-            assert layout is not None
-            box, safe = layout.position(picture)
-            metadata = self._opts.text_metadata()
-            metadata.vlm_source = {"slide": self._opts.page_number, "shape_id": picture.shape_id}
-            if box is not None and layout.width and layout.height:
-                metadata.vlm_source["bbox_emu"] = list(box)
-                left, top, right, bottom = (value / 9525 for value in box)
-                metadata.coordinates = CoordinatesMetadata(
-                    ((left, top), (left, bottom), (right, bottom), (right, top)),
-                    PixelSpace(width=layout.width / 9525, height=layout.height / 9525),
-                )
-            if not safe:
-                yield from self._opts.vlm_run.skipped(metadata)
-            else:
-                yield from recognize_picture(
-                    self._opts.vlm_run, picture.element, picture.part, metadata
-                )
-            return
         # -- delegate this job to the pluggable Picture partitioner --
         PicturePartitionerCls = self._opts.picture_partitioner
         yield from PicturePartitionerCls.iter_elements(picture, self._opts)
@@ -442,13 +407,10 @@ class _PptxPartitioner:
                 else:
                     yield shape
 
-        def sort_key(shape: BaseShape) -> tuple[float, float]:
-            if self._opts.vlm_run is not None:
-                left, top, _, _ = self._shape_slide_box(shape)
-                return top or 0, left or 0
-            return shape.top or 0, shape.left or 0
+        return slide.shapes.title, sorted(iter_shapes(slide.shapes), key=self._shape_sort_key)
 
-        return slide.shapes.title, sorted(iter_shapes(slide.shapes), key=sort_key)
+    def _shape_sort_key(self, shape: BaseShape) -> tuple[float, float]:
+        return shape.top or 0, shape.left or 0
 
     @cached_property
     def _presentation(self) -> Presentation:

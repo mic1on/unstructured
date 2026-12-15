@@ -2,14 +2,25 @@
 
 from __future__ import annotations
 
+import os
 from copy import deepcopy
-from typing import Any, Iterator
+from functools import cached_property
+from io import BytesIO
+from typing import IO, TYPE_CHECKING, Any, Generator, Iterator
 
 from docx.document import Document
 from docx.oxml.ns import qn
 from docx.parts.hdrftr import FooterPart, HeaderPart
 from docx.table import Table, _Cell
 from docx.text.paragraph import Paragraph
+
+from unstructured.documents.elements import Element, ElementMetadata
+from unstructured.partition.docx import _paragraph_text
+
+if TYPE_CHECKING:
+    from unstructured.partition.docx import DocxPartitionerOptions, _DocxPartitioner
+    from unstructured.partition.vlm_word_render import RenderedWordPictures
+    from unstructured.vlm.runtime import VLMRun
 
 _PICTURES = "./w:r/w:drawing[.//pic:pic] | ./w:hyperlink/w:r/w:drawing[.//pic:pic]"
 _OVERLAYS = (
@@ -20,6 +31,110 @@ _CLIPPING = (
     ".//w:spacing[@w:lineRule='exact'] | .//w:textDirection | .//w:position | .//w:vanish"
     " | .//w:webHidden | .//w:fitText | .//w:specVanish | .//w:tcFitText | .//w:bdr"
 )
+
+
+def visual_source(source: str | IO[bytes]) -> bytes:
+    """Keep native extraction and lazy rendering on the exact same input snapshot."""
+    limit = 32 * 1024**2
+    if isinstance(source, (str, os.PathLike)):
+        with open(source, "rb") as stream:
+            data = stream.read(limit + 1)
+    else:
+        position = source.tell()
+        try:
+            source.seek(0)
+            data = source.read(limit + 1)
+        finally:
+            source.seek(position)
+    if len(data) > limit:
+        raise ValueError("DOCX image enrichment supports files up to 32 MiB")
+    return data
+
+
+class WordPictures:
+    """Picture locations and lazy layout/render state for one native Word traversal."""
+
+    def __init__(self, opts: DocxPartitionerOptions, run: VLMRun):
+        self._opts = opts
+        self._run = run
+        self._paragraph_number = 0
+        self._table_number = 0
+
+    def start_paragraph(self, paragraph: Paragraph) -> None:
+        self._paragraph = paragraph
+        self._paragraph_number += 1
+        self._image_number = 0
+
+    def fragment(
+        self, item: Paragraph, label: str, partitioner: _DocxPartitioner
+    ) -> Generator[Element, None, str]:
+        """Consume the list label only once, even across drawings and rendered page breaks."""
+        for piece in paragraph_parts(item):
+            if isinstance(piece, Paragraph):
+                yield from partitioner._classify_paragraph_to_element(piece, label)
+                if _paragraph_text(piece).strip():
+                    label = ""
+            else:
+                self._image_number += 1
+                source = {"paragraph": self._paragraph_number, "image": self._image_number}
+                yield from self._picture(piece, self._paragraph, source)
+        return label
+
+    def table(self, table: Table) -> Iterator[Element]:
+        self._table_number += 1
+        for paragraph, drawing, source in table_pictures(table, self._table_number):
+            yield from self._picture(drawing, paragraph, source)
+
+    @cached_property
+    def _picture_limits(self) -> tuple[int, int] | None:
+        return layout_limits(self._opts.document)
+
+    @cached_property
+    def _rendered_pictures(self) -> RenderedWordPictures:
+        from unstructured.partition.vlm_word_render import RenderedWordPictures
+
+        return RenderedWordPictures(self._opts.visual_source)
+
+    def _picture(
+        self, drawing: Any, paragraph: Paragraph, source: dict[str, Any]
+    ) -> Iterator[Element]:
+        from unstructured.partition.vlm_office import recognize_picture
+        from unstructured.partition.vlm_word_render import picture_id
+
+        run = self._run
+        metadata = ElementMetadata(
+            filename=self._opts.metadata_file_path,
+            last_modified=self._opts.last_modified,
+            page_number=self._opts.metadata_page_number,
+        )
+        metadata.vlm_source = source
+        picture = inline_picture(drawing, paragraph, self._picture_limits)
+        if picture is not None:
+            blocks = recognize_picture(run, picture, paragraph.part, metadata)
+            if not any(block.metadata.vlm_status == "unsafe" for block in blocks):
+                yield from blocks
+                return
+        identifier = picture_id(drawing)
+        if (
+            not identifier
+            or paragraph._p.xpath(
+                ".//w:vanish | .//w:specVanish | .//w:webHidden"
+                " | ancestor::w:del | ancestor::w:moveFrom"
+            )
+            or any(node.get("hidden") not in (None, "0", "false") for node in drawing.iter())
+        ):
+            yield from run.skipped(metadata, "hidden_or_unsupported_drawing")
+            return
+        rendered = self._rendered_pictures
+        if identifier not in rendered.images:
+            yield from run.skipped(metadata, rendered.reasons.get(identifier, rendered.reason))
+            return
+        from PIL import Image as Bitmap
+
+        png, page = rendered.images[identifier]
+        metadata.vlm_source = {**source, "rendered_page": page}
+        with Bitmap.open(BytesIO(png)) as visible:
+            yield from run.image(visible, metadata)
 
 
 def _shell(element: Any, properties: str) -> Any:
