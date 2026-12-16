@@ -1,0 +1,88 @@
+[
+  {
+    "element_id": "683fbc1a8d36944cbe1b766ec557b847",
+    "metadata": {
+      "category_depth": 0,
+      "filename": "sample.docx",
+      "filetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 7,
+      "style_name": "Heading 1"
+    },
+    "text": "Inventory",
+    "type": "Title"
+  },
+  {
+    "element_id": "fc21a6d1decb599d1fb29ad8cc25eb4b",
+    "metadata": {
+      "category_depth": 0,
+      "emphasized_text_contents": [
+        "Before after"
+      ],
+      "emphasized_text_tags": [
+        "b"
+      ],
+      "filename": "sample.docx",
+      "filetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 7,
+      "parent_id": "683fbc1a8d36944cbe1b766ec557b847",
+      "style_name": "List Number"
+    },
+    "text": "1. Before after",
+    "type": "ListItem"
+  },
+  {
+    "element_id": "301f4d740bbc9f8dea693fd81adb53c9",
+    "metadata": {
+      "filename": "sample.docx",
+      "filetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "parent_id": "683fbc1a8d36944cbe1b766ec557b847"
+    },
+    "text": "",
+    "type": "PageBreak"
+  },
+  {
+    "element_id": "4ca802205a03d1d607e3a83688c35302",
+    "metadata": {
+      "category_depth": 0,
+      "filename": "sample.docx",
+      "filetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 8,
+      "parent_id": "683fbc1a8d36944cbe1b766ec557b847",
+      "style_name": "List Number"
+    },
+    "text": "Continued",
+    "type": "ListItem"
+  },
+  {
+    "element_id": "37a416532d2647b8d651e723b463f083",
+    "metadata": {
+      "filename": "sample.docx",
+      "filetype": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "languages": [
+        "eng"
+      ],
+      "last_modified": "2024-01-02T03:04:05",
+      "page_number": 8,
+      "parent_id": "683fbc1a8d36944cbe1b766ec557b847",
+      "text_as_html": "<table><tr><td>In stock</td><td>42</td></tr></table>"
+    },
+    "text": "In stock 42",
+    "type": "Table"
+  }
+]

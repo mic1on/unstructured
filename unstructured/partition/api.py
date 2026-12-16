@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import contextlib
-from typing import IO, Any, Optional, Sequence
+from typing import IO, Any, Callable, Optional, Sequence
 
 import requests
 from unstructured_client import UnstructuredClient
@@ -11,6 +11,7 @@ from unstructured_client.utils import retries
 from unstructured.documents.elements import Element
 from unstructured.logger import logger
 from unstructured.partition.common.common import exactly_one
+from unstructured.partition.utils.constants import PartitionStrategy
 from unstructured.staging.base import elements_from_dicts, elements_from_json
 from unstructured.telemetry import partition_runtime_telemetry
 
@@ -22,18 +23,18 @@ DEFAULT_RETRIES_MAX_ELAPSED_TIME_SEC = 1800000
 DEFAULT_RETRIES_CONNECTION_ERRORS = True
 
 
-def _uses_vlm(request_kwargs: dict[str, Any]) -> bool:
-    strategy = request_kwargs.get("strategy")
-    if not isinstance(strategy, str):
-        return False
-    strategy = strategy.replace("'", "").replace('"', "")
-    if strategy not in ("vlm", "vlm_enrich"):
-        return False
-    for option in ("split_pdf_page_range", "vlm_model_provider", "vlm_model"):
-        if request_kwargs.get(option) is not None:
-            raise ValueError(f"{option} is not supported by the self-hosted VLM strategies")
-    request_kwargs["strategy"] = strategy
-    return True
+def _request_policy(
+    options: dict[str, Any], *, batch: bool
+) -> tuple[Callable[..., Optional[retries.RetryConfig]], dict[str, Any]]:
+    """Inspect quoted form values without loading a provider or changing native requests."""
+    strategy = options.get("strategy")
+    if isinstance(strategy, str):
+        strategy = strategy.replace("'", "").replace('"', "")
+        if strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
+            from unstructured.vlm.runtime import vlm_request_policy
+
+            return vlm_request_policy(strategy, options, batch=batch)
+    return get_retries_config, {}
 
 
 @partition_runtime_telemetry()
@@ -95,9 +96,7 @@ def partition_via_api(
     """
     exactly_one(filename=filename, file=file)
 
-    uses_vlm = _uses_vlm(request_kwargs)
-    if uses_vlm:
-        request_kwargs["split_pdf_page"] = False
+    retry_policy, _ = _request_policy(request_kwargs, batch=False)
 
     if metadata_filename and file_filename:
         raise ValueError(
@@ -136,17 +135,13 @@ def partition_via_api(
         partition_parameters=shared.PartitionParameters(files=files, **request_kwargs)
     )
 
-    retries_config = (
-        None
-        if uses_vlm
-        else get_retries_config(
-            retries_connection_errors=retries_connection_errors,
-            retries_exponent=retries_exponent,
-            retries_initial_interval=retries_initial_interval,
-            retries_max_elapsed_time=retries_max_elapsed_time,
-            retries_max_interval=retries_max_interval,
-            sdk=sdk,
-        )
+    retries_config = retry_policy(
+        retries_connection_errors=retries_connection_errors,
+        retries_exponent=retries_exponent,
+        retries_initial_interval=retries_initial_interval,
+        retries_max_elapsed_time=retries_max_elapsed_time,
+        retries_max_interval=retries_max_interval,
+        sdk=sdk,
     )
 
     response = sdk.general.partition(
@@ -294,7 +289,7 @@ def partition_multiple_via_api(
         "ACCEPT": "application/json",
         "UNSTRUCTURED-API-KEY": api_key,
     }
-    redirect_options = {"allow_redirects": False} if _uses_vlm(request_kwargs) else {}
+    _, redirect_options = _request_policy(request_kwargs, batch=True)
 
     if metadata_filenames and file_filenames:
         raise ValueError(
