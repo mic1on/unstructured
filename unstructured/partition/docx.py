@@ -10,7 +10,7 @@ import re
 import zipfile
 from functools import cached_property
 from io import BytesIO
-from typing import IO, TYPE_CHECKING, Any, Iterable, Iterator, Protocol, Type
+from typing import IO, TYPE_CHECKING, Any, Callable, Iterable, Iterator, Protocol, Type
 
 import docx
 from docx.document import Document
@@ -55,6 +55,7 @@ from unstructured.documents.elements import (
 )
 from unstructured.file_utils.model import FileType
 from unstructured.partition.common.common import rewind_if_spooled
+from unstructured.partition.common.lang import detect_languages
 from unstructured.partition.common.metadata import apply_metadata, get_last_modified_date
 from unstructured.partition.text_type import (
     is_bulleted_text,
@@ -168,6 +169,8 @@ def partition_docx(
     starting_page_number: int = 1,
     strategy: str | None = None,
     vlm: VLM | None = None,
+    languages: list[str] | None = None,
+    language_fallback: Callable[[str], list[str] | None] | None = None,
     **kwargs: Any,
 ) -> list[Element]:
     """Partitions Microsoft Word Documents in .docx format into its document elements.
@@ -198,6 +201,13 @@ def partition_docx(
     vlm
         Optional recognition provider/cache configuration. Recognizes visible embedded pictures
         in body paragraphs and table cells, without sending native text or the Word file.
+    languages
+        The languages present in the document, for use in language-aware element classification
+        and `metadata.languages`. Language is auto-detected when not provided.
+    language_fallback
+        Optional callable for short ASCII text (fewer than 5 words) when language is auto-detected.
+        Receives the text; returns a list of ISO 639-3 codes or None. Applies to both element
+        classification and `metadata.languages`.
     """
     vlm_run = None
     if vlm is not None or strategy in (PartitionStrategy.VLM, PartitionStrategy.VLM_ENRICH):
@@ -212,6 +222,8 @@ def partition_docx(
         starting_page_number=starting_page_number,
         strategy=strategy,
         vlm_run=vlm_run,
+        languages=languages,
+        language_fallback=language_fallback,
     )
 
     elements = _DocxPartitioner.iter_document_elements(opts)
@@ -242,6 +254,8 @@ class DocxPartitionerOptions:
         starting_page_number: int = 1,
         strategy: str | None = None,
         vlm_run: VLMRun | None = None,
+        languages: list[str] | None = None,
+        language_fallback: Callable[[str], list[str] | None] | None = None,
     ):
         self._file = file
         self._file_path = file_path
@@ -249,6 +263,8 @@ class DocxPartitionerOptions:
         self._infer_table_structure = infer_table_structure
         self._strategy = strategy
         self.vlm_run = vlm_run
+        self._languages = languages
+        self._language_fallback = language_fallback
         # -- options object maintains page-number state --
         self._page_counter = starting_page_number
 
@@ -302,6 +318,20 @@ class DocxPartitionerOptions:
     def infer_table_structure(self) -> bool:
         """True when partitioner should compute and apply `text_as_html` metadata for tables."""
         return self._infer_table_structure
+
+    @cached_property
+    def languages(self) -> list[str]:
+        """The (human) languages present in the document, for language-aware classification.
+
+        User-specified `languages` when provided, otherwise detected from the document text.
+        Falls back to ["eng"] when no languages are available.
+        """
+        detected_languages = detect_languages(
+            text=self._document_text,
+            languages=self._languages,
+            language_fallback=self._language_fallback,
+        )
+        return detected_languages if detected_languages is not None else ["eng"]
 
     @cached_property
     def last_modified(self) -> str | None:
@@ -361,6 +391,13 @@ class DocxPartitionerOptions:
         `unstructured.partition.utils.constants.PartitionStrategy` but resolve to str values.
         """
         return PartitionStrategy.HI_RES if self._strategy is None else self._strategy
+
+    @cached_property
+    def _document_text(self) -> str:
+        """The text of each body, table and text-box paragraph, used for language detection."""
+        paragraphs = self.document.element.body.xpath(".//w:p[not(ancestor::w:txbxContent)]")
+        texts = (text for p in paragraphs for text in _iter_paragraph_texts(p))
+        return " ".join(text for text in texts if text.strip())
 
     @cached_property
     def _document_contains_pagebreaks(self) -> bool:
@@ -1337,7 +1374,7 @@ class _DocxPartitioner:
             return Address
         if is_email_address(text):
             return EmailAddress
-        if is_possible_narrative_text(text):
+        if is_possible_narrative_text(text, languages=self._opts.languages):
             return NarrativeText
 
         return None
@@ -1454,6 +1491,14 @@ def _paragraph_text(paragraph: Paragraph) -> str:
     """
     p = paragraph._p
     return "".join(e.text for e in _PARAGRAPH_TEXT_XPATH(p, depth=_text_box_depth(p)))
+
+
+def _iter_paragraph_texts(p: CT_P) -> Iterator[str]:
+    """Generate the text of `p`, then that of each paragraph in the text boxes anchored in it."""
+    yield _paragraph_text(Paragraph(p, None))  # pyright: ignore[reportArgumentType]
+    for text_box in _text_boxes(p):
+        for text_box_p in text_box.iterchildren(qn("w:p")):
+            yield from _iter_paragraph_texts(text_box_p)
 
 
 def _text_boxes(p: CT_P) -> list[etree._Element]:
