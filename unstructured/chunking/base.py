@@ -653,6 +653,9 @@ class PreChunkBuilder:
     def __init__(self, opts: ChunkingOptions) -> None:
         self._opts = opts
         self._separator_len = len(opts.text_separator)
+        # The last trial prefix becomes the current prefix after admission. Reuse its exact
+        # count without assuming token counts are additive; retain only one entry per builder.
+        self._measure_token_text = lru_cache(maxsize=1)(opts.measure)
         self._elements: list[Element] = []
         self._contains_table = False
 
@@ -757,7 +760,7 @@ class PreChunkBuilder:
             new_text = self._opts.text_separator.join(
                 self._text_segments + ([element.text] if element.text else [])
             )
-            return self._opts.measure(new_text) <= self._opts.hard_max
+            return self._measure_token_text(new_text) <= self._opts.hard_max
         # -- for character counting, use the efficient incremental approach --
         return not self._remaining_space < len(element.text or "")
 
@@ -770,6 +773,7 @@ class PreChunkBuilder:
 
     def _reset_state(self, overlap_prefix: str) -> None:
         """Set working-state values back to "empty", ready to accumulate next pre-chunk."""
+        self._measure_token_text.cache_clear()
         self._overlap_prefix = overlap_prefix
         self._elements.clear()
         self._contains_table = False
@@ -791,7 +795,7 @@ class PreChunkBuilder:
             if not self._text_segments:
                 return 0
             text = self._opts.text_separator.join(self._text_segments)
-            return self._opts.measure(text)
+            return self._measure_token_text(text)
 
         # -- for character counting, use the efficient incremental approach --
         # -- number of text separators present in joined text of elements. This includes only
@@ -998,14 +1002,14 @@ class _Chunker:
         # -- emit first chunk --
         if self._prefix_len and not self._opts.use_token_counting:
             s, remainder = split(self._text, self._prefix_len)
-            # A retry without the synthetic prefix can expose a whitespace-only split.
-            # Keep first-chunk metadata for the first fragment actually emitted.
-            while not s and remainder:
-                s, remainder = split(remainder)
-            if not s:
-                return
         else:
             s, remainder = split(self._text)
+        # -- Leading code indentation can fill a whole window, with or without overlap.
+        # -- Keep first-chunk metadata for the first fragment actually emitted.
+        while not s and remainder:
+            s, remainder = split(remainder)
+        if not s:
+            return
         # -- each chunk split from a very large element would repeat it in `.orig_elements` --
         if remainder and self._opts.include_orig_elements and len(self._elements) == 1:
             size = _payload_size(self._elements[0])
