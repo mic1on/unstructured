@@ -12,12 +12,15 @@ from pdfminer.utils import decode_text, open_filename
 from unstructured.documents.coordinates import PixelSpace, PointSpace
 from unstructured.documents.elements import CoordinatesMetadata, ElementType
 from unstructured.partition.pdf_image.pdfminer_utils import (
+    PagesToSkip,
     PDFMinerConfig,
     _is_duplicate_char,
+    drop_offpage_text_lines,
     extract_image_objects,
     extract_text_objects,
     get_text_with_deduplication,
     open_pdfminer_pages_generator,
+    overlaps_page,
     rect_to_bbox,
 )
 from unstructured.partition.utils.config import env_config
@@ -54,6 +57,7 @@ def process_file_with_pdfminer(
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
     rotation_corrections: Optional[List[int]] = None,
+    skip_pages: Optional[PagesToSkip] = None,
 ) -> tuple[List[List["TextRegion"]], List[List]]:
     with open_filename(filename, "rb") as fp:
         fp = cast(BinaryIO, fp)
@@ -63,6 +67,7 @@ def process_file_with_pdfminer(
             password=password,
             pdfminer_config=pdfminer_config,
             rotation_corrections=rotation_corrections,
+            skip_pages=skip_pages,
         )
         return extracted_layout, layouts_links
 
@@ -498,6 +503,11 @@ def process_page_layout_from_pdfminer(
     annotation_threshold = env_config.PDF_ANNOTATION_THRESHOLD
 
     for obj in page_layout:
+        if not overlaps_page(obj, page_layout):
+            continue
+        # -- Drop off-page lines first: link offsets count all the text of a text box, and text far
+        # -- off the page makes the layout analysis of a figure below slow.
+        obj = drop_offpage_text_lines(obj, page_layout, pdfminer_config)
         x1, y1, x2, y2 = rect_to_bbox(obj.bbox, page_height)
         bbox = (x1, y1, x2, y2)
 
@@ -518,7 +528,7 @@ def process_page_layout_from_pdfminer(
             char_dedup_threshold = env_config.PDF_CHAR_DUPLICATE_THRESHOLD
             for inner_obj in inner_text_objects:
                 inner_bbox = rect_to_bbox(inner_obj.bbox, page_height)
-                if not _validate_bbox(inner_bbox):
+                if not _validate_bbox(inner_bbox) or not overlaps_page(inner_obj, page_layout):
                     continue
                 # Use deduplication to handle fake bold text (characters rendered twice)
                 texts.append(get_text_with_deduplication(inner_obj, char_dedup_threshold))
@@ -529,7 +539,7 @@ def process_page_layout_from_pdfminer(
             inner_image_objects = extract_image_objects(obj)
             for img_obj in inner_image_objects:
                 inner_bbox = rect_to_bbox(img_obj.bbox, page_height)
-                if not _validate_bbox(inner_bbox):
+                if not _validate_bbox(inner_bbox) or not overlaps_page(img_obj, page_layout):
                     continue
                 texts.append(None)
                 element_coords.append(inner_bbox)
@@ -551,7 +561,7 @@ def process_page_layout_from_pdfminer(
                 char_dedup_threshold = env_config.PDF_CHAR_DUPLICATE_THRESHOLD
                 for inner_obj in extract_text_objects(obj):
                     inner_bbox = rect_to_bbox(inner_obj.bbox, page_height)
-                    if not _validate_bbox(inner_bbox):
+                    if not _validate_bbox(inner_bbox) or not overlaps_page(inner_obj, page_layout):
                         continue
                     texts.append(get_text_with_deduplication(inner_obj, char_dedup_threshold))
                     element_coords.append(inner_bbox)
@@ -589,6 +599,7 @@ def process_data_with_pdfminer(
     password: Optional[str] = None,
     pdfminer_config: Optional[PDFMinerConfig] = None,
     rotation_corrections: Optional[List[int]] = None,
+    skip_pages: Optional[PagesToSkip] = None,
 ) -> tuple[List[LayoutElements], List[List]]:
     """Loads the image and word objects from a pdf using pdfplumber and the image renderings of the
     pdf pages using pdf2image
@@ -597,6 +608,9 @@ def process_data_with_pdfminer(
     counter-clockwise) that unstructured-inference applied to the rendered page images to
     make their text upright. Mirroring those rotations onto the extracted coordinates keeps
     the pdfminer layer aligned with the object-detection layer.
+
+    The pages in ``skip_pages`` are not read. Each still yields an empty layout, so the result
+    stays aligned with the document's pages.
     """
 
     from unstructured_inference.inference.layoutelement import LayoutElements
@@ -606,7 +620,9 @@ def process_data_with_pdfminer(
     # Coefficient to rescale bounding box to be compatible with images
     coef = dpi / 72
     for page_number, (page, page_layout) in enumerate(
-        open_pdfminer_pages_generator(file, password=password, pdfminer_config=pdfminer_config)
+        open_pdfminer_pages_generator(
+            file, password=password, pdfminer_config=pdfminer_config, skip_pages=skip_pages
+        )
     ):
         width, height = page_layout.width, page_layout.height
 
