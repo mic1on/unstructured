@@ -302,6 +302,8 @@ class ElementMetadata:
     links: Optional[list[Link]]
     # -- used in chunks only, allowing access to element(s) chunk was formed from when enabled --
     orig_elements: Optional[list[Element]]
+    # -- used in chunks only, the heading of the section a "by_title" chunk starts in --
+    section_title: Optional[str]
     # -- the worksheet name in XLXS documents --
     page_name: Optional[str]
     # -- page numbers currently supported for DOCX, HTML, PDF, and PPTX documents --
@@ -405,6 +407,7 @@ class ElementMetadata:
         style_name: Optional[str] = None,
         vlm_status: Optional[str] = None,
         vlm_source: Optional[dict[str, Any]] = None,
+        section_title: Optional[str] = None,
     ) -> None:
         self.attached_to_filename = attached_to_filename
         self.bcc_recipient = bcc_recipient
@@ -462,6 +465,7 @@ class ElementMetadata:
         self.style_name = style_name
         self.vlm_status = vlm_status
         self.vlm_source = vlm_source
+        self.section_title = section_title
 
     def __eq__(self, other: object) -> bool:
         """Implments equivalence, like meta == other_meta.
@@ -717,6 +721,7 @@ class ConsolidationStrategy(enum.Enum):
             "parent_id": cls.DROP,
             "routing": cls.DROP,
             "routing_score": cls.DROP,
+            "section_title": cls.DROP,  # -- added by chunking, not before --
             "sent_from": cls.FIRST,
             "sent_to": cls.FIRST,
             "signature": cls.FIRST,
