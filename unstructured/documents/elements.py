@@ -13,7 +13,17 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import cached_property
 from types import MappingProxyType
-from typing import Any, Callable, FrozenSet, Iterator, Literal, Optional, Sequence, cast
+from typing import (
+    TYPE_CHECKING,
+    Any,
+    Callable,
+    FrozenSet,
+    Iterator,
+    Literal,
+    Optional,
+    Sequence,
+    cast,
+)
 
 from typing_extensions import ParamSpec, TypeAlias, TypedDict
 
@@ -25,6 +35,9 @@ from unstructured.documents.coordinates import (
 from unstructured.documents.html_sanitization import sanitize_html_markup
 from unstructured.partition.utils.constants import UNSTRUCTURED_INCLUDE_DEBUG_METADATA
 from unstructured.utils import get_call_args_applying_defaults
+
+if TYPE_CHECKING:
+    from unstructured.staging.base import _OriginalElementsDecoder
 
 Point: TypeAlias = "tuple[float, float]"
 Points: TypeAlias = "tuple[Point, ...]"
@@ -289,6 +302,8 @@ class ElementMetadata:
     links: Optional[list[Link]]
     # -- used in chunks only, allowing access to element(s) chunk was formed from when enabled --
     orig_elements: Optional[list[Element]]
+    # -- used in chunks only, the heading of the section a "by_title" chunk starts in --
+    section_title: Optional[str]
     # -- the worksheet name in XLXS documents --
     page_name: Optional[str]
     # -- page numbers currently supported for DOCX, HTML, PDF, and PPTX documents --
@@ -392,6 +407,7 @@ class ElementMetadata:
         style_name: Optional[str] = None,
         vlm_status: Optional[str] = None,
         vlm_source: Optional[dict[str, Any]] = None,
+        section_title: Optional[str] = None,
     ) -> None:
         self.attached_to_filename = attached_to_filename
         self.bcc_recipient = bcc_recipient
@@ -449,6 +465,7 @@ class ElementMetadata:
         self.style_name = style_name
         self.vlm_status = vlm_status
         self.vlm_source = vlm_source
+        self.section_title = section_title
 
     def __eq__(self, other: object) -> bool:
         """Implments equivalence, like meta == other_meta.
@@ -482,7 +499,7 @@ class ElementMetadata:
         cls,
         meta_dict: dict[str, Any],
         *,
-        _decode_orig_elements: Callable[[str], list[Element]] | None = None,
+        _decoder: _OriginalElementsDecoder | None = None,
     ) -> ElementMetadata:
         """Construct from a metadata-dict.
 
@@ -491,8 +508,7 @@ class ElementMetadata:
         """
         from unstructured.staging.base import _OriginalElementsDecoder
 
-        if _decode_orig_elements is None:
-            _decode_orig_elements = _OriginalElementsDecoder().decode
+        decoder = _OriginalElementsDecoder() if _decoder is None else _decoder
 
         # -- avoid unexpected mutation by working on a copy of provided dict --
         meta_dict = copy.deepcopy(meta_dict)
@@ -506,11 +522,9 @@ class ElementMetadata:
             elif field_name == "data_source":
                 self.data_source = DataSourceMetadata.from_dict(field_value)
             elif field_name == "orig_elements":
-                self.orig_elements = _decode_orig_elements(field_value)
+                self.orig_elements = decoder.decode(field_value)
             elif field_name == "key_value_pairs":
-                self.key_value_pairs = _kvform_rehydrate_internal_elements(
-                    field_value, _decode_orig_elements
-                )
+                self.key_value_pairs = _kvform_rehydrate_internal_elements(field_value, decoder)
             elif field_name == "text_as_html":
                 # -- serialized elements are untrusted input and this field is an HTML sink, so a
                 # -- value that is not a string cannot be sanitized and is not kept --
@@ -520,6 +534,9 @@ class ElementMetadata:
             else:
                 setattr(self, field_name, field_value)
 
+        # -- a nested read leaves the warning to the read that started it --
+        if _decoder is None:
+            decoder.warn_about_skipped()
         return self
 
     @property
@@ -704,6 +721,7 @@ class ConsolidationStrategy(enum.Enum):
             "parent_id": cls.DROP,
             "routing": cls.DROP,
             "routing_score": cls.DROP,
+            "section_title": cls.DROP,  # -- added by chunking, not before --
             "sent_from": cls.FIRST,
             "sent_to": cls.FIRST,
             "signature": cls.FIRST,
@@ -1076,17 +1094,19 @@ class Text(Element):
         return "" if self.text is None else self.text
 
     def apply(self, *cleaners: Callable[[str], str]):
-        """Applies a cleaning brick to the text element.
+        """Apply string-to-string cleaners in order.
 
-        The function that's passed in should take a string as input and produce a string as
-        output.
+        If a cleaner returns a non-string, raise `ValueError` without changing the element.
         """
         cleaned_text = self.text
         for cleaner in cleaners:
             cleaned_text = cleaner(cleaned_text)
-
-        if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
-            raise ValueError("Cleaner produced a non-string output.")
+            if not isinstance(cleaned_text, str):  # pyright: ignore[reportUnnecessaryIsInstance]
+                func = cleaner.func if isinstance(cleaner, functools.partial) else cleaner
+                name = getattr(func, "__name__", type(func).__name__)
+                raise ValueError(
+                    f"Cleaner {name!r} returned {type(cleaned_text).__name__} instead of str."
+                )
 
         self.text = cleaned_text
 
@@ -1266,7 +1286,7 @@ TYPE_TO_TEXT_ELEMENT_MAP: dict[str, type[Text]] = {
 
 
 def _kvform_rehydrate_internal_elements(
-    kv_pairs: list[dict[str, Any]], decode_orig_elements: Callable[[str], list[Element]]
+    kv_pairs: list[dict[str, Any]], decoder: _OriginalElementsDecoder
 ) -> list[FormKeyValuePair]:
     """
     The key_value_pairs metadata field contains (in the vast majority of cases)
@@ -1279,11 +1299,11 @@ def _kvform_rehydrate_internal_elements(
     for kv_pair in kv_pairs:
         if kv_pair["key"]["custom_element"] is not None:
             (kv_pair["key"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["key"]["custom_element"]], _decode_orig_elements=decode_orig_elements
+                [kv_pair["key"]["custom_element"]], _decoder=decoder
             )
         if kv_pair["value"] is not None and kv_pair["value"]["custom_element"] is not None:
             (kv_pair["value"]["custom_element"],) = elements_from_dicts(
-                [kv_pair["value"]["custom_element"]], _decode_orig_elements=decode_orig_elements
+                [kv_pair["value"]["custom_element"]], _decoder=decoder
             )
     return cast(list[FormKeyValuePair], kv_pairs)
 
